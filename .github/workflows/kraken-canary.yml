@@ -1,0 +1,23 @@
+name: kraken-canary
+
+# Weekly live check of the Kraken response contract the Friday screen depends on.
+# Runs Thursdays at 12:17 UTC (14:17 SA time), a day before the Friday 23:20 SA screen.
+on:
+  schedule:
+    - cron: "17 12 * * 4"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  canary:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check Kraken pairs, row layout, prices and freshness (standard library only)
+        run: python -I .claude/skills/blue-chip-weekly-screen/scripts/canary.py
