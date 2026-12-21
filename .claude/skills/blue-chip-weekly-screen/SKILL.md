@@ -56,6 +56,8 @@ Purpose: tell the user whether to buy, wait, or sell the Blue Chip+ bundle as ON
    - Report the first 12 characters of `engine_sha256` with the data source, so the verdict can be traced to the code that produced it.
 4. Only if the script cannot run at all, fall back to computing by hand from the Kraken URLs above, and say that the fallback was used.
 
+To check that Kraken still returns what the engine expects (pairs, row layout, prices, freshness): `python3 -I .claude/skills/blue-chip-weekly-screen/scripts/canary.py`. It also runs weekly on GitHub Actions every Thursday. If it fails, say so in the Friday output and treat the data with suspicion.
+
 To re-test the rules on history (same engine): `python3 -I .claude/skills/blue-chip-weekly-screen/scripts/backtest.py`. Tests: `python3 -m pytest .claude/skills/blue-chip-weekly-screen/scripts/tests`.
 
 ## Decision rules (basket, daily)
