@@ -1,0 +1,351 @@
+#!/usr/bin/env python3
+"""Blue Chip+ weekly screen engine (standard library only).
+
+Fetches daily and 4h bars from Kraken's free public API, builds the weighted
+basket, computes EMA20/EMA50/RSI14/ATR14 and breadth, and applies the skill's
+BUY / WAIT / SELL rules for the basket and the separate ANTX rules. It prints a
+JSON report. It never places trades and it does not check macro events: a BUY
+is always returned with macro_check_required=true, and the caller must veto it
+if a major event (CPI, FOMC, jobs data) falls within 48 hours.
+
+Usage:
+  python3 -I screen.py                       # live Kraken data
+  python3 -I screen.py --save-data data.json # also save the raw bars
+  python3 -I screen.py --input-json data.json --as-of 2026-12-17
+"""
+
+import argparse
+import datetime as dt
+import json
+import sys
+import time
+import urllib.request
+
+KRAKEN = "https://api.kraken.com/0/public/OHLC?pair={pair}&interval={interval}"
+DAY = 86400
+H4 = 4 * 3600
+
+# Bundle weights (Luno Blue Chip+). ANTX is tactical and outside the basket.
+WEIGHTS = {
+    "NVDAxUSD": 0.10, "GOOGLxUSD": 0.10, "AAPLxUSD": 0.10, "MSFTxUSD": 0.10,
+    "AMZNxUSD": 0.10, "METAxUSD": 0.10, "SPCXxUSD": 0.10,
+    "XXBTZUSD": 0.20, "XETHZUSD": 0.10,
+}
+ANTX = "ANTxUSD"
+TIMING_PAIRS = {"XXBTZUSD": "BTC", "NVDAxUSD": "NVDA", "ANTxUSD": "ANTX"}
+NAMES = {
+    "NVDAxUSD": "NVDA", "GOOGLxUSD": "GOOGL", "AAPLxUSD": "AAPL", "MSFTxUSD": "MSFT",
+    "AMZNxUSD": "AMZN", "METAxUSD": "META", "SPCXxUSD": "SPCX",
+    "XXBTZUSD": "BTC", "XETHZUSD": "ETH", "ANTxUSD": "ANTX",
+}
+MIN_BASKET_BARS = 60
+
+
+class DataError(Exception):
+    """Kraken returned an error or no usable data."""
+
+
+# ---------------------------------------------------------------- data
+
+def is_tokenized(pair):
+    """Crypto pairs start with X (XXBTZUSD, XETHZUSD); stocks and ANTX are tokenized."""
+    return not pair.startswith("X")
+
+
+def fetch_ohlc(pair, interval):
+    """Closed bars [t, o, h, l, c] for one pair; the still-forming last bar is dropped."""
+    url = KRAKEN.format(pair=pair, interval=interval)
+    if is_tokenized(pair):
+        url += "&asset_class=tokenized_asset"
+    with urllib.request.urlopen(url, timeout=20) as resp:
+        payload = json.load(resp)
+    if payload.get("error"):
+        raise DataError(f"{pair}: {payload['error']}")
+    keys = [k for k in payload.get("result", {}) if k != "last"]
+    if not keys:
+        raise DataError(f"{pair}: no bars returned")
+    rows = payload["result"][keys[0]][:-1]
+    return [[int(r[0])] + [float(x) for x in r[1:5]] for r in rows]
+
+
+def fetch_all(pause=1.0):
+    """Fetch every pair the screen needs. Returns (dataset, missing)."""
+    data = {"daily": {}, "4h": {}}
+    missing = []
+    jobs = [("daily", p, 1440) for p in list(WEIGHTS) + [ANTX]]
+    jobs += [("4h", p, 240) for p in TIMING_PAIRS]
+    for kind, pair, interval in jobs:
+        try:
+            data[kind][pair] = fetch_ohlc(pair, interval)
+        except (DataError, OSError, ValueError) as exc:
+            missing.append(f"{kind} {pair}: {exc}")
+        time.sleep(pause)
+    return data, missing
+
+
+# ---------------------------------------------------------- indicators
+
+def ema(values, n):
+    """Exponential moving average, alpha 2/(n+1), seeded with the first value."""
+    a = 2 / (n + 1)
+    out = [values[0]]
+    for v in values[1:]:
+        out.append(a * v + (1 - a) * out[-1])
+    return out
+
+
+def rsi(values, n=14):
+    """Wilder RSI; None until n changes are available."""
+    out = [None] * len(values)
+    gain = loss = 0.0
+    for i in range(1, len(values)):
+        d = values[i] - values[i - 1]
+        g, l_ = max(d, 0.0), max(-d, 0.0)
+        if i <= n:
+            gain += g / n
+            loss += l_ / n
+        else:
+            gain = (gain * (n - 1) + g) / n
+            loss = (loss * (n - 1) + l_) / n
+        if i >= n:
+            out[i] = 100.0 if loss == 0 else 100 - 100 / (1 + gain / loss)
+    return out
+
+
+def atr(rows, n=14):
+    """Wilder ATR over [t, o, h, l, c] rows; None until n true ranges exist."""
+    tr = []
+    for i, r in enumerate(rows):
+        h, l_ = r[2], r[3]
+        if i == 0:
+            tr.append(h - l_)
+        else:
+            pc = rows[i - 1][4]
+            tr.append(max(h - l_, abs(h - pc), abs(l_ - pc)))
+    out = [None] * len(rows)
+    if len(tr) >= n:
+        a = sum(tr[:n]) / n
+        out[n - 1] = a
+        for i in range(n, len(tr)):
+            a = (a * (n - 1) + tr[i]) / n
+            out[i] = a
+    return out
+
+
+# --------------------------------------------------------------- basket
+
+def build_basket(data, weights):
+    """Weighted basket index [t, o, h, l, c] starting at 100.
+
+    The basket starts when every long-history asset (at least half the longest
+    history) has data. Each day uses the assets that have bars on both the
+    previous and the current day, with weights renormalised over them, so a
+    short-history asset joins on its second bar.
+    """
+    have = {p: rows for p, rows in data.items() if p in weights and rows}
+    if not have:
+        return []
+    longest = max(len(r) for r in have.values())
+    core = [p for p, r in have.items() if len(r) >= longest / 2]
+    start = max(have[p][0][0] for p in core)
+    end = min(have[p][-1][0] for p in core)
+    by_t = {p: {r[0]: r for r in rows} for p, rows in have.items()}
+    idx = [[start, 100.0, 100.0, 100.0, 100.0]]
+    t = start + DAY
+    while t <= end:
+        prev = t - DAY
+        avail = [p for p in have if prev in by_t[p] and t in by_t[p]]
+        if avail:
+            total = sum(weights[p] for p in avail)
+            pc = idx[-1][4]
+            o = h = l_ = c = 0.0
+            for p in avail:
+                w = weights[p] / total
+                base = by_t[p][prev][4]
+                bar = by_t[p][t]
+                o += w * bar[1] / base
+                h += w * bar[2] / base
+                l_ += w * bar[3] / base
+                c += w * bar[4] / base
+            idx.append([t, pc * o, pc * h, pc * l_, pc * c])
+        t += DAY
+    return idx
+
+
+# ------------------------------------------------------------- decisions
+
+def basket_verdict(s):
+    """Apply the skill's basket rules to a snapshot dict.
+
+    Keys: close, ema20, ema50, rsi, atr, breadth_up, breadth_n.
+    """
+    frac = s["breadth_up"] / s["breadth_n"] if s["breadth_n"] else 0.0
+    out = {"verdict": "WAIT", "reason": "no rule met", "macro_check_required": False}
+    uptrend = s["close"] > s["ema50"] and s["ema20"] > s["ema50"]
+    if s["rsi"] > 75 or s["close"] > s["ema20"] + 2 * s["atr"]:
+        out.update(verdict="SELL", reason="take-profit")
+    elif s["close"] < s["ema50"] and frac < 5 / 9:
+        out.update(verdict="SELL", reason="trend-break")
+    elif (uptrend and abs(s["close"] - s["ema20"]) <= s["atr"]
+          and 40 <= s["rsi"] <= 55 and frac >= 6 / 9):
+        out.update(verdict="BUY", reason="pullback in uptrend", macro_check_required=True)
+    elif uptrend and (s["rsi"] > 65 or s["close"] > s["ema20"] + s["atr"]):
+        out.update(reason="uptrend but extended", pullback_level=round(s["ema20"], 2))
+    return out
+
+
+def antx_verdict(s):
+    """ANTX 4h rules. Keys: close, prev_close, ema10, ema50, rsi, high60.
+
+    "Near the recent high" is taken as within 2% of the 60-bar 4h high.
+    """
+    lo, hi = sorted((s["ema10"], s["ema50"]))
+    if s["close"] < s["ema50"]:
+        v, why = "TREND_BROKEN", "4h close below 4h EMA50"
+    elif s["rsi"] > 75 or s["close"] >= 0.98 * s["high60"]:
+        v, why = "SELL", "4h RSI above 75 or price near the recent high"
+    elif lo <= s["close"] <= hi and 40 <= s["rsi"] <= 55 and s["close"] > s["prev_close"]:
+        v, why = "BUY", "pullback to the EMA10-EMA50 zone with a 4h close back up"
+    else:
+        v, why = "WAIT", "not in the buy zone"
+    return {"verdict": v, "reason": why, "entry_zone": [round(lo, 2), round(hi, 2)],
+            "stop_below": round(s["ema50"], 2), "take_profit_near": round(s["high60"], 2)}
+
+
+# ------------------------------------------------------------ evaluation
+
+def _cut(rows, limit):
+    return [r for r in rows if r[0] <= limit]
+
+
+def _r(x, n=2):
+    return None if x is None else round(x, n)
+
+
+def evaluate(dataset, as_of=None):
+    """Full screen report from a dataset {"daily": {pair: rows}, "4h": {pair: rows}}.
+
+    as_of is the open time (unix seconds, UTC) of the last daily bar to use. 4h
+    bars are used only if they closed by the end of that day, so a past-dated
+    run cannot see later data.
+    """
+    daily = dataset.get("daily", {})
+    four = dataset.get("4h", {})
+    if as_of is not None:
+        daily = {p: _cut(r, as_of) for p, r in daily.items()}
+        four = {p: [b for b in r if b[0] + H4 <= as_of + DAY] for p, r in four.items()}
+    daily = {p: r for p, r in daily.items() if r}
+
+    assets = {}
+    for p, rows in daily.items():
+        closes = [r[4] for r in rows]
+        e20, e50, rs = ema(closes, 20)[-1], ema(closes, 50)[-1], rsi(closes)[-1]
+        assets[p] = {
+            "name": NAMES.get(p, p), "bars": len(rows), "close": _r(closes[-1]),
+            "ema20": _r(e20), "ema50": _r(e50),
+            "dist_ema20_pct": _r(100 * (closes[-1] / e20 - 1)),
+            "above_ema50": closes[-1] > e50 if len(rows) >= 50 else None,
+            "rsi": _r(rs, 1),
+        }
+
+    counted = [p for p in WEIGHTS if p in assets and assets[p]["bars"] >= 50]
+    above = [p for p in counted if assets[p]["above_ema50"]]
+    breadth = {"up": len(above), "n": len(counted), "above_ema50": [NAMES[p] for p in above]}
+
+    idx = build_basket(daily, WEIGHTS)
+    if len(idx) < MIN_BASKET_BARS:
+        basket = {"verdict": "INSUFFICIENT_DATA", "reason": f"{len(idx)} basket bars",
+                  "macro_check_required": False}
+    else:
+        c = [r[4] for r in idx]
+        snap = {"close": c[-1], "ema20": ema(c, 20)[-1], "ema50": ema(c, 50)[-1],
+                "rsi": rsi(c)[-1], "atr": atr(idx)[-1],
+                "breadth_up": breadth["up"], "breadth_n": breadth["n"]}
+        basket = basket_verdict(snap)
+        basket.update({k: _r(v) for k, v in snap.items() if k not in ("breadth_up", "breadth_n")})
+        basket["close_vs_ema20_atr"] = _r((snap["close"] - snap["ema20"]) / snap["atr"])
+        basket["change_5d_pct"] = _r(100 * (c[-1] / c[-6] - 1))
+        basket["change_20d_pct"] = _r(100 * (c[-1] / c[-21] - 1))
+        basket["atr_method"] = "Wilder ATR14 on weighted daily OHLC"
+
+    timing = {}
+    for p, label in TIMING_PAIRS.items():
+        rows = four.get(p) or []
+        if len(rows) < 51:
+            continue
+        cl = [r[4] for r in rows]
+        timing[label] = {"close": _r(cl[-1]), "prev_close": _r(cl[-2]),
+                         "ema10": _r(ema(cl, 10)[-1]), "ema50": _r(ema(cl, 50)[-1]),
+                         "rsi": _r(rsi(cl)[-1], 1),
+                         "high60": _r(max(r[2] for r in rows[-60:])),
+                         "low60": _r(min(r[3] for r in rows[-60:])),
+                         "last_bar": rows[-1][0]}
+    antx = (antx_verdict(timing["ANTX"]) if "ANTX" in timing
+            else {"verdict": "UNAVAILABLE", "reason": "no 4h ANTX data"})
+
+    in_basket = [p for p in counted]
+    ranked = sorted(in_basket, key=lambda p: assets[p]["dist_ema20_pct"])
+    last_daily = max((r[-1][0] for r in daily.values()), default=None)
+    last_4h = max((r[-1][0] for r in four.values() if r), default=None)
+    return {
+        "data_source": "Kraken public API (free, no key)",
+        "last_daily_bar": last_daily,
+        "last_daily_bar_utc": _utc(last_daily),
+        "last_4h_bar_utc": _utc(last_4h),
+        "basket": basket,
+        "breadth": breadth,
+        "most_extended": NAMES[ranked[-1]] if ranked else None,
+        "most_pulled_back": NAMES[ranked[0]] if ranked else None,
+        "assets": assets,
+        "timing_4h": timing,
+        "antx": antx,
+    }
+
+
+def _utc(ts):
+    return None if ts is None else dt.datetime.fromtimestamp(ts, dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
+# ------------------------------------------------------------------ CLI
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--input-json", help="Use a saved dataset instead of fetching from Kraken")
+    ap.add_argument("--save-data", help="Write the fetched raw bars to this file")
+    ap.add_argument("--as-of", help="Last daily bar to use, YYYY-MM-DD (UTC)")
+    ap.add_argument("--output", help="Write the report here as well as to stdout")
+    args = ap.parse_args(argv)
+
+    missing = []
+    try:
+        if args.input_json:
+            with open(args.input_json, encoding="utf-8") as fh:
+                dataset = json.load(fh)
+        else:
+            dataset, missing = fetch_all()
+            if args.save_data:
+                with open(args.save_data, "w", encoding="utf-8") as fh:
+                    json.dump(dataset, fh)
+    except (OSError, ValueError) as exc:
+        print(f"ERROR: could not load data: {exc}", file=sys.stderr)
+        return 1
+    if not dataset.get("daily"):
+        print("ERROR: no daily data. If api.kraken.com is blocked by the network policy, say so; "
+              "do not try other hosts. Details: " + "; ".join(missing), file=sys.stderr)
+        return 1
+
+    as_of = None
+    if args.as_of:
+        as_of = int(dt.datetime.strptime(args.as_of, "%Y-%m-%d").replace(tzinfo=dt.timezone.utc).timestamp())
+    report = evaluate(dataset, as_of)
+    report["missing"] = missing
+    text = json.dumps(report, indent=2)
+    print(text)
+    if args.output:
+        with open(args.output, "w", encoding="utf-8") as fh:
+            fh.write(text + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
