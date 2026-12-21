@@ -16,7 +16,9 @@ Usage:
 
 import argparse
 import datetime as dt
+import hashlib
 import json
+import math
 import sys
 import time
 import urllib.request
@@ -39,10 +41,36 @@ NAMES = {
     "XXBTZUSD": "BTC", "XETHZUSD": "ETH", "ANTxUSD": "ANTX",
 }
 MIN_BASKET_BARS = 60
+MIN_BASKET_WEIGHT = 0.70      # below this share of the bundle: NO_VERDICT
+STALE_DAILY_SLACK_DAYS = 1    # tolerated delay beyond the latest closed daily bar
+STALE_4H_SECONDS = 12 * 3600  # 4h timing older than this is dropped
 
 
 class DataError(Exception):
     """Kraken returned an error or no usable data."""
+
+
+def validate_rows(pair, rows):
+    """Reject impossible bars instead of using them (fail closed).
+
+    Each row must be [t, o, h, l, c] with finite positive prices,
+    low <= min(open, close) <= max(open, close) <= high, and strictly
+    increasing timestamps.
+    """
+    prev_t = None
+    for r in rows:
+        if not isinstance(r, (list, tuple)) or len(r) < 5:
+            raise DataError(f"{pair}: malformed bar {r!r}")
+        t, o, h, l_, c = r[0], r[1], r[2], r[3], r[4]
+        prices = (o, h, l_, c)
+        if not all(isinstance(x, (int, float)) and math.isfinite(x) and x > 0 for x in prices):
+            raise DataError(f"{pair}: non-positive or non-finite price at {t}")
+        if not l_ <= min(o, c) <= max(o, c) <= h:
+            raise DataError(f"{pair}: inconsistent OHLC at {t}")
+        if prev_t is not None and t <= prev_t:
+            raise DataError(f"{pair}: timestamps not increasing at {t}")
+        prev_t = t
+    return rows
 
 
 # ---------------------------------------------------------------- data
@@ -64,8 +92,14 @@ def fetch_ohlc(pair, interval):
     keys = [k for k in payload.get("result", {}) if k != "last"]
     if not keys:
         raise DataError(f"{pair}: no bars returned")
-    rows = payload["result"][keys[0]][:-1]
-    return [[int(r[0])] + [float(x) for x in r[1:5]] for r in rows]
+    try:
+        rows = [[int(r[0])] + [float(x) for x in r[1:5]] for r in payload["result"][keys[0]][:-1]]
+    except (IndexError, TypeError, ValueError) as exc:
+        raise DataError(f"{pair}: unreadable bars ({exc})") from exc
+    for r in rows:
+        if len(r) < 5:
+            raise DataError(f"{pair}: malformed bar {r!r}")
+    return validate_rows(pair, rows)
 
 
 def fetch_all(pause=1.0):
@@ -222,12 +256,20 @@ def _r(x, n=2):
     return None if x is None else round(x, n)
 
 
-def evaluate(dataset, as_of=None):
+def _engine_sha256():
+    with open(__file__, "rb") as fh:
+        return hashlib.sha256(fh.read()).hexdigest()
+
+
+def evaluate(dataset, as_of=None, now=None):
     """Full screen report from a dataset {"daily": {pair: rows}, "4h": {pair: rows}}.
 
     as_of is the open time (unix seconds, UTC) of the last daily bar to use. 4h
     bars are used only if they closed by the end of that day, so a past-dated
-    run cannot see later data.
+    run cannot see later data. now (unix seconds) turns on the staleness checks
+    for a live run. Invalid or stale data is excluded and reported, never used;
+    if less than MIN_BASKET_WEIGHT of the bundle remains, the basket verdict is
+    NO_VERDICT.
     """
     daily = dataset.get("daily", {})
     four = dataset.get("4h", {})
@@ -235,6 +277,40 @@ def evaluate(dataset, as_of=None):
         daily = {p: _cut(r, as_of) for p, r in daily.items()}
         four = {p: [b for b in r if b[0] + H4 <= as_of + DAY] for p, r in four.items()}
     daily = {p: r for p, r in daily.items() if r}
+
+    invalid, stale, stale_4h = [], [], []
+    for p in list(daily):
+        try:
+            validate_rows(p, daily[p])
+        except DataError:
+            invalid.append(NAMES.get(p, p))
+            del daily[p]
+    if now is not None:
+        newest_closed = (int(now) // DAY) * DAY - DAY
+        for p in list(daily):
+            if daily[p][-1][0] < newest_closed - STALE_DAILY_SLACK_DAYS * DAY:
+                stale.append(NAMES.get(p, p))
+                del daily[p]
+        for p in list(four):
+            if four[p] and four[p][-1][0] + H4 < now - STALE_4H_SECONDS:
+                stale_4h.append(TIMING_PAIRS.get(p, p))
+                four[p] = []
+    for p in list(four):
+        try:
+            validate_rows(p, four[p])
+        except DataError:
+            invalid.append(f"{TIMING_PAIRS.get(p, p)} 4h")
+            four[p] = []
+    missing = [NAMES[p] for p in WEIGHTS if p not in daily and NAMES[p] not in invalid + stale]
+    available = sum(w for p, w in WEIGHTS.items() if p in daily)
+    if available < MIN_BASKET_WEIGHT:
+        status = "FAILED"
+    elif missing or invalid or stale:
+        status = "PARTIAL"
+    else:
+        status = "OK"
+    data_quality = {"status": status, "basket_weight_available": round(available, 4),
+                    "missing": missing, "stale": stale, "invalid": invalid, "stale_4h": stale_4h}
 
     assets = {}
     for p, rows in daily.items():
@@ -253,7 +329,10 @@ def evaluate(dataset, as_of=None):
     breadth = {"up": len(above), "n": len(counted), "above_ema50": [NAMES[p] for p in above]}
 
     idx = build_basket(daily, WEIGHTS)
-    if len(idx) < MIN_BASKET_BARS:
+    if status == "FAILED":
+        basket = {"verdict": "NO_VERDICT", "macro_check_required": False,
+                  "reason": f"only {available:.0%} of the bundle has valid, current data"}
+    elif len(idx) < MIN_BASKET_BARS:
         basket = {"verdict": "INSUFFICIENT_DATA", "reason": f"{len(idx)} basket bars",
                   "macro_check_required": False}
     else:
@@ -289,6 +368,8 @@ def evaluate(dataset, as_of=None):
     last_4h = max((r[-1][0] for r in four.values() if r), default=None)
     return {
         "data_source": "Kraken public API (free, no key)",
+        "engine_sha256": _engine_sha256(),
+        "data_quality": data_quality,
         "last_daily_bar": last_daily,
         "last_daily_bar_utc": _utc(last_daily),
         "last_4h_bar_utc": _utc(last_4h),
@@ -337,8 +418,9 @@ def main(argv=None):
     as_of = None
     if args.as_of:
         as_of = int(dt.datetime.strptime(args.as_of, "%Y-%m-%d").replace(tzinfo=dt.timezone.utc).timestamp())
-    report = evaluate(dataset, as_of)
-    report["missing"] = missing
+    live = not args.input_json and as_of is None
+    report = evaluate(dataset, as_of, now=time.time() if live else None)
+    report["data_quality"]["fetch_errors"] = missing
     text = json.dumps(report, indent=2)
     print(text)
     if args.output:
