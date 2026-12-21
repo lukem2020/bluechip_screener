@@ -43,17 +43,16 @@ Purpose: tell the user whether to buy, wait, or sell the Blue Chip+ bundle as ON
 - State at the top of the output the data source and the last closed bar timestamp.
 
 ## Steps
-1. Pull daily bars from Kraken for the 9 bundle assets and ANTX (one call each).
-2. Build the basket in code:
-   - Align on common dates.
-   - Basket daily return = sum of weight x asset daily return (weights above, renormalise over assets that have data).
-   - Compound into a basket index starting at 100.
-3. Compute on the basket index (daily): EMA20, EMA50, RSI14, ATR14 (use high/low proxy from the weighted OHLC, or a close-to-close stdev if OHLC weighting is not practical, and say which).
-4. Compute breadth: number of the 9 assets with daily close above their own EMA50.
-5. Compute each asset's distance from its EMA20 in percent to flag the most overextended.
-6. Check macro risk: WebSearch for the next 7 days of CPI, FOMC, jobs data and big-tech earnings. Name the source.
-7. Pull 4h bars from Kraken for BTC, NVDA and ANTX and compute 4h RSI14, EMA10 and EMA50 for entry timing.
-8. Decide using the rules below.
+1. Run the screen engine. It fetches Kraken data, builds the basket and applies the rules below, so every run uses the same tested code. Do not rewrite the calculation by hand.
+   ```bash
+   python3 -I .claude/skills/blue-chip-weekly-screen/scripts/screen.py
+   ```
+   It prints a JSON report: basket verdict and numbers, breadth, per-asset EMA20 and EMA50 distances, 4h timing for BTC, NVDA and ANTX, the ANTX verdict, and any missing pairs. Python standard library only; nothing to install.
+2. Macro veto: WebSearch for the next 7 days of CPI, FOMC, jobs data and big-tech earnings, and name the source. If the engine returns BUY (it always sets macro_check_required true) and a major event falls within 48 hours, change the verdict to WAIT and say why.
+3. Write the output in the format below from the JSON. Use its numbers exactly. If the engine exits with an error or lists missing pairs, say so plainly and lower the confidence.
+4. Only if the script cannot run at all, fall back to computing by hand from the Kraken URLs above, and say that the fallback was used.
+
+To re-test the rules on history (same engine): `python3 -I .claude/skills/blue-chip-weekly-screen/scripts/backtest.py`. Tests: `python3 -m pytest .claude/skills/blue-chip-weekly-screen/scripts/tests`.
 
 ## Decision rules (basket, daily)
 BUY needs all of:
@@ -74,6 +73,7 @@ Otherwise WAIT. If the trend is up but price is extended (RSI above 65 or far ab
 - SELL or take profit when 4h RSI is above 75 or price is near the recent high.
 - Trend broken if a 4h close is below the 4h EMA50.
 - Existing user alert levels (check they still make sense against current prices): buy 146, 140, 132; sell 158.
+- The engine reads "near the recent high" as within 2% of the 60-bar 4h high.
 
 ## Output format
 1. Data source and last closed bar timestamp
