@@ -23,6 +23,13 @@ Purpose: tell the user whether to buy, wait, or sell the Blue Chip+ bundle as ON
 - xStocks window: Sunday 02:00 to Saturday 02:00 SA time. The bundle can only be bought or sold inside this window, so the user can only ACT on a verdict before Saturday 02:00 SA time. Next chance after that is Sunday 02:00. Therefore run this screen on FRIDAY (ideally Friday evening SA time, leaving at least an hour before 02:00 Saturday to place the order). US stock markets close at 23:00 SA time in winter, so a run before then uses a partial Friday bar for the stocks. Say which bar is final. On US market holidays (for example Dec 25) the last real stock close is the day before. If the user runs it after Saturday 02:00, say the verdict cannot be acted on until Sunday 02:00 and that prices may gap.
 - Timeframes: DAILY decides the basket verdict. 4h is only for timing the entry level. Do not use 4h for the basket (fees on 9 assets make churn costly).
 
+## Data source (overrides the TradingView instructions below)
+- Use Kraken public API as the primary and only required data source. TradingView is optional. Do not call any TradingView tool unless the user asks for it in this run.
+- Pull every asset (9 bundle assets and ANTX) from Kraken using the URLs in the free data fallback section. One call per asset, daily bars for the basket and breadth, 4h bars for entry timing. Compute all indicators in code.
+- Macro risk: use WebSearch for the next 7 days of CPI, FOMC, jobs data and big-tech earnings, and name the source.
+- Skip the alerts check. Say that it was skipped. Suggest price alerts in text only.
+- Ignore the "Data budget" limits below, which only applied to TradingView.
+
 ## Data budget (TradingView tool quota is limited)
 - Make as few calls as possible. Do not repeat calls.
 - Per asset: ONE mcp__Tradingview__mcp-tv-get-ohlcv call, interval 1D, count 150, format columns. Use _save_result_to_file true and compute in code (Bash with python3, run with -I).
