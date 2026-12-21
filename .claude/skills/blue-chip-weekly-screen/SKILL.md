@@ -49,7 +49,11 @@ Purpose: tell the user whether to buy, wait, or sell the Blue Chip+ bundle as ON
    ```
    It prints a JSON report: basket verdict and numbers, breadth, per-asset EMA20 and EMA50 distances, 4h timing for BTC, NVDA and ANTX, the ANTX verdict, and any missing pairs. Python standard library only; nothing to install.
 2. Macro veto: WebSearch for the next 7 days of CPI, FOMC, jobs data and big-tech earnings, and name the source. If the engine returns BUY (it always sets macro_check_required true) and a major event falls within 48 hours, change the verdict to WAIT and say why.
-3. Write the output in the format below from the JSON. Use its numbers exactly. If the engine exits with an error or lists missing pairs, say so plainly and lower the confidence.
+3. Write the output in the format below from the JSON. Use its numbers exactly. Check `data_quality` first:
+   - `OK`: proceed normally.
+   - `PARTIAL`: some assets were missing, stale or rejected as invalid (listed in the JSON) and weights were renormalised. Name them and lower the confidence by one step.
+   - `FAILED`: less than 70% of the bundle has valid, current data, so the basket verdict is `NO_VERDICT`. Report NO_VERDICT and why. Do not compute a verdict by hand to replace it.
+   - Report the first 12 characters of `engine_sha256` with the data source, so the verdict can be traced to the code that produced it.
 4. Only if the script cannot run at all, fall back to computing by hand from the Kraken URLs above, and say that the fallback was used.
 
 To re-test the rules on history (same engine): `python3 -I .claude/skills/blue-chip-weekly-screen/scripts/backtest.py`. Tests: `python3 -m pytest .claude/skills/blue-chip-weekly-screen/scripts/tests`.
@@ -77,7 +81,7 @@ Otherwise WAIT. If the trend is up but price is extended (RSI above 65 or far ab
 
 ## Output format
 1. Data source and last closed bar timestamp
-2. BASKET VERDICT: BUY / WAIT / SELL, confidence low/medium/high
+2. BASKET VERDICT: BUY / WAIT / SELL (or NO_VERDICT if data failed), confidence low/medium/high
 3. Why: 3 to 5 bullets with the actual numbers (basket vs EMA20/EMA50, RSI, breadth x/9, macro events)
 4. Levels: entry zone (basket and key assets BTC, NVDA), invalidation level, take-profit trigger
 5. Most overextended and most pulled-back asset
