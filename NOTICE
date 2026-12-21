@@ -1,0 +1,11 @@
+This repository includes material adapted from TradingAgents
+(https://github.com/TauricResearch/TradingAgents), Copyright Tauric Research,
+licensed under the Apache License, Version 2.0. A copy of that licence is in
+licenses/TradingAgents-Apache-2.0.txt.
+
+The agent instructions in .claude/agents/bluechip-*.md were adapted and modified
+from TradingAgents specs/agents/*.md and specs/skills/*/SKILL.md for the Luno
+Blue Chip+ bundle. Each adapted file names its sources and states that it was
+modified. The judge's criteria follow ideas from ContestTrade
+(https://github.com/FinStep-AI/ContestTrade, Apache License 2.0); no ContestTrade
+code is included.
