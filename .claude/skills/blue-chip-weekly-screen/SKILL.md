@@ -37,7 +37,7 @@ Purpose: tell the user whether to buy, wait, or sell the Blue Chip+ bundle as ON
   - Crypto (XXBTZUSD for BTC, XETHZUSD for ETH): GET https://api.kraken.com/0/public/OHLC?pair=<PAIR>&interval=1440
   - 4h bars: same URLs with interval=240. Each row is [time, open, high, low, close, vwap, volume, count].
   - Listing pairs for stocks needs a different parameter name: AssetPairs?aclass_base=tokenized_asset. Use it only if a pair name stops working. Ignore the SPV pairs (for example NVDASPVUSD); use the x pairs.
-  - ANTX has no Kraken pair, so the fallback cannot cover it. Say that the ANTX verdict is unavailable while TradingView is down.
+  - ANTX: pair ANTxUSD (verified 2026-12-21, same tokenized_asset URL form as the stocks). History is short (about 33 daily bars since 2026-11-19, about 190 4h bars), so use interval=240 and compute 4h RSI14, EMA10 and EMA50 in code, as the ANTX rules already do. Ignore ANTSPVUSD.
   - Fetch with Bash python3 -I using urllib with a 20 second timeout. Drop the last (still forming) bar. Compute everything in code.
   - If api.kraken.com is blocked by the network policy, say so plainly and move on to the next fallback. Do not try other hosts to work around it.
 - Secondary fallback for BTC and ETH only: the Crypto.com MCP tools (mcp__Crypto_com__get_candlestick, symbols like BTC_USDT, ETH_USDT). Prices differ slightly from Kraken, so use it only if Kraken is unavailable and flag the difference.
