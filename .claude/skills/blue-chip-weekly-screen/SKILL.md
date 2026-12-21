@@ -60,6 +60,49 @@ To check that Kraken still returns what the engine expects (pairs, row layout, p
 
 To re-test the rules on history (same engine): `python3 -I .claude/skills/blue-chip-weekly-screen/scripts/backtest.py`. Tests: `python3 -m pytest .claude/skills/blue-chip-weekly-screen/scripts/tests`.
 
+## Agent team (SHADOW mode)
+
+After the rule-based screen, run the agent team described in `docs/agent-design.md`. Its verdict is
+**SHADOW only**: report it beside the rule-based verdict, never instead of it, and never tell the user to act
+on it. If any step below fails, report what failed and still deliver the rule-based result.
+
+Work in `.run/` (git-ignored) at the repository root:
+
+1. `mkdir -p .run/reports` and run the engine with `--save-data .run/data.json --output .run/screen.json`
+   (this can be the same run as step 1 of Steps above).
+2. Memory: `git fetch origin claude/shadow-log` then `git show FETCH_HEAD:log/shadow_log.jsonl > .run/shadow_log.jsonl`
+   (an empty file if the log does not exist yet). Give agents only the last 4 entries:
+   `python3 -I .claude/skills/blue-chip-weekly-screen/scripts/shadow_log.py recent --log .run/shadow_log.jsonl --n 4`.
+3. In ONE message, launch four agents in parallel with the Agent tool, each brief giving the run time (UTC),
+   the path `.run/screen.json`, and the recent log entries:
+   - `bluechip-technical`
+   - `bluechip-macro`
+   - `bluechip-company` with belief **cautious** (agent id `company_cautious`)
+   - `bluechip-company` with belief **opportunistic** (agent id `company_opportunistic`)
+   Save each returned JSON object exactly as returned to `.run/reports/<agent id>.json`.
+4. Then launch `bluechip-risk` with `.run/screen.json` and the four report paths. Save to `.run/reports/risk.json`.
+5. Then launch `bluechip-judge` with the five report paths. Save its JSON to `.run/judge.json`.
+6. Write `.run/manager.json`:
+   `{"event_within_48h": <macro report's event_within_48h, true if unsure>, "expected_move_pct": <number>, "notes": "<basis>"}`.
+   `expected_move_pct` is your estimate of the bundle's likely 4-week move in the direction of the agents'
+   bundle view, with its basis stated in `notes` (for example the basket's ATR and its distance to EMA50).
+   When in doubt, use a lower number.
+7. Combine (code, not judgement):
+   `python3 -I .claude/skills/blue-chip-weekly-screen/scripts/combine.py --reports .run/reports --judge .run/judge.json --screen .run/screen.json --data .run/data.json --position state/position.json --manager .run/manager.json > .run/decision.json`
+   Report its verdict, bundle score, group scores, reasons and any dropped agents exactly as given.
+8. Log: grade older entries, then append this run, and commit to the log branch:
+   - `python3 -I .../shadow_log.py grade --log .run/shadow_log.jsonl --data .run/data.json`
+   - build `.run/entry.json` with `run_at`, `last_daily_bar` (from screen.json), `rule_verdict` (the rule-based
+     basket verdict), `agent_verdict`, `bundle_score`, `group_scores`, `judge_scores` (from decision.json),
+     `invested` (from state/position.json) and `engine_sha256`; then
+     `python3 -I .../shadow_log.py append --log .run/shadow_log.jsonl --entry .run/entry.json`
+   - check out `claude/shadow-log` in a separate worktree, copy `.run/shadow_log.jsonl` to `log/shadow_log.jsonl`
+     there, commit "Shadow log <date>" and push to `claude/shadow-log`. If the push is refused, include the
+     entry JSON in the output so it is not lost.
+
+`state/position.json` says whether the user holds the bundle (`{"invested": true, "entry_date": "YYYY-MM-DD"}`).
+The user updates it after each real trade. If it looks out of date, say so.
+
 ## Decision rules (basket, daily)
 BUY needs all of:
 - Basket close above EMA50 and EMA20 above EMA50
@@ -89,8 +132,9 @@ Otherwise WAIT. If the trend is up but price is extended (RSI above 65 or far ab
 5. Most overextended and most pulled-back asset
 6. ANTX verdict with entry zone, stop, take-profit
 7. Alert levels: say whether the existing ANTX levels still make sense and suggest single-asset price levels to set (the user sets alerts in their own app)
-8. Act-by deadline: Saturday 02:00 SA time (next window opens Sunday 02:00). Next check: next Friday date, and the next quarter-end rebalance date
-9. One line: not financial advice
+8. SHADOW agent team: verdict, bundle score, the four group scores, the reasons, dropped agents and the judge scores. Label it clearly as shadow mode, not for acting on.
+9. Act-by deadline: Saturday 02:00 SA time (next window opens Sunday 02:00). Next check: next Friday date, and the next quarter-end rebalance date
+10. One line: not financial advice
 
 ## Rules
 - Never place trades. Only advise.

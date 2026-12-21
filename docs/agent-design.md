@@ -1,6 +1,6 @@
 # Blue Chip+ agent team: design (draft for approval)
 
-Status: **proposal, nothing built yet.** Approve, change or reject each section before any code is written.
+Status: **approved with the defaults below and built (2026-12-21); running in SHADOW mode.** Decisions taken: thresholds +35 / -35, 3 of 4 groups, 4% expected move; hard SELL at -15% from peak since entry; `state/position.json` kept by the user; shadow log on the `claude/shadow-log` branch; ANTX stays on the rule-based screen only.
 
 ## 1. Goal and constraints
 
