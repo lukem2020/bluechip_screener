@@ -166,23 +166,35 @@ def rsi(values, n=14):
     return out
 
 
-def atr(rows, n=14):
-    """Wilder ATR over [t, o, h, l, c] rows; None until n true ranges exist."""
-    tr = []
-    for i, r in enumerate(rows):
-        h, l_ = r[2], r[3]
-        if i == 0:
-            tr.append(h - l_)
-        else:
-            pc = rows[i - 1][4]
-            tr.append(max(h - l_, abs(h - pc), abs(l_ - pc)))
+def _is_flat(r):
+    """A bar with no trading at all: open = high = low = close."""
+    return r[1] == r[2] == r[3] == r[4]
+
+
+def atr(rows, n=14, skip_flat=True):
+    """Wilder ATR over [t, o, h, l, c] rows; None until n true ranges exist.
+
+    With skip_flat (the default), bars with no trading at all (open = high = low = close) are left out, so
+    thin 4h tokenised-stock bars overnight and at weekends do not shrink the ATR; the value is carried
+    forward over them. A move across a flat stretch still counts, because each true range uses the
+    previous bar's close.
+    """
     out = [None] * len(rows)
-    if len(tr) >= n:
-        a = sum(tr[:n]) / n
-        out[n - 1] = a
-        for i in range(n, len(tr)):
-            a = (a * (n - 1) + tr[i]) / n
+    count, total, a = 0, 0.0, None
+    for i, r in enumerate(rows):
+        if skip_flat and _is_flat(r):
             out[i] = a
+            continue
+        h, l_ = r[2], r[3]
+        tr = h - l_ if i == 0 else max(h - l_, abs(h - rows[i - 1][4]), abs(l_ - rows[i - 1][4]))
+        count += 1
+        if count < n:
+            total += tr
+        elif count == n:
+            a = (total + tr) / n
+        else:
+            a = (a * (n - 1) + tr) / n
+        out[i] = a
     return out
 
 
@@ -424,7 +436,7 @@ def evaluate(dataset, as_of=None, now=None):
         back = lambda days: c[-(days * per_day + 1)] if len(c) > days * per_day else c[0]  # noqa: E731
         basket["change_5d_pct"] = _r(100 * (c[-1] / back(5) - 1))
         basket["change_20d_pct"] = _r(100 * (c[-1] / back(20) - 1))
-        basket["atr_method"] = f"Wilder ATR14 on weighted {timeframe} OHLC"
+        basket["atr_method"] = f"Wilder ATR14 on weighted {timeframe} OHLC, flat no-trade bars excluded"
 
     timing = {}
     for p, label in TIMING_PAIRS.items():
