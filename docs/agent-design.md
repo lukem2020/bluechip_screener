@@ -1,6 +1,16 @@
-# Blue Chip+ agent team: design (draft for approval)
+# Blue Chip+ agent team: design
 
 Status: **approved with the defaults below and built (2026-12-21); running in SHADOW mode.** Updated 2026-12-22: the active team is **Technical and Risk only (50% each) plus the Judge**; Macro & Events and Company & News are switched off (files in `.claude/agents-disabled/`), the run's own calendar search supplies the event list, and "3 of 4 groups" becomes "both groups" (75% rounded up). Decisions taken: thresholds +35 / -35, 3 of 4 groups, 4% expected move; hard SELL at -15% from peak since entry; `state/position.json` kept by the user; shadow log on the `claude/shadow-log` branch; ANTX stays on the rule-based screen only.
+
+> **Restructured 2026-12-22 (supersedes the bundle design below):** the screen no longer decides on the bundle.
+> Each of 10 assets (NVDA, GOOGL, AAPL, MSFT, AMZN, META, SPCX, BTC, ETH, ANTX) is rated on its own with
+> TradingView-style technical ratings on 4h bars (`scripts/ratings.py`, checked against a real TradingView
+> GOOGLX screenshot) and gets its own signal: BUY on a Summary of Buy or Strong buy, SELL on Sell or Strong sell,
+> otherwise NEUTRAL (`scripts/stocks.py`). The agent team is the **Technical agent and the Judge** only; their
+> per-asset verdict (score = direction x confidence x judge / 100, BUY >= +35 with an opportunity, SELL <= -35)
+> runs in SHADOW mode beside the rule signal (`scripts/combine.py`). The Risk agent and the hard risk rules are
+> removed (agent file kept in `.claude/agents-disabled/`). The shadow log grades each asset after 4 weeks.
+> Sections 3 to 9 below describe the earlier bundle design and are kept for the record.
 
 ## 1. Goal and constraints
 

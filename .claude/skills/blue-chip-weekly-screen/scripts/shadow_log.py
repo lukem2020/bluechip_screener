@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Shadow log for the agent team (docs/agent-design.md, section 9).
+"""Shadow log for the per-stock screen.
 
-Each Friday both verdicts are recorded: the rule-based screen's and the agent
-team's (SHADOW, not acted on). Four weeks later each entry is graded against
-what the basket actually did, and after 20 graded Fridays per agent group the
-scorecard suggests capped weight changes.
+Each Friday, for every asset, the rule signal (TradingView-style ratings, the one acted on) and the agent
+verdict (Technical agent x Judge, SHADOW) are recorded with the run's last bar. Four weeks later each asset is
+graded against its own 4-week return, net of the 2% Luno round trip: a BUY is correct above +2%, a SELL is
+correct below -2%, NEUTRAL makes no call. Entries from the old bundle screen are kept but not graded.
 
 Usage:
   python3 -I shadow_log.py append  --log log/shadow_log.jsonl --entry entry.json
@@ -15,35 +15,23 @@ Usage:
 
 import argparse
 import json
-import math
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import combine  # noqa: E402
 import screen  # noqa: E402
 
 HORIZON_DAYS = 28
-ROUND_TRIP_PCT = 2.0          # Luno 1% each way
-MISSED_MOVE_PCT = 4.0
-GROUP_ABSTAIN_BELOW = 10      # |group score| under this is no call
-MIN_EVIDENCE = 20
-SLOPE, FLOOR, CAP = 0.25, 0.25, 2.0
-REQUIRED = ("last_daily_bar", "rule_verdict", "agent_verdict", "bundle_score", "group_scores", "invested")
+ROUND_TRIP_PCT = 2.0          # Luno 1% each way (assumed for single xStocks too)
+REQUIRED = ("last_bar", "assets")
+PAIR_OF = {v: k for k, v in screen.NAMES.items()}
 
 
-def classify(verdict, ret_pct, invested):
-    """Grade one verdict against the basket's 4-week return (net of the 2% round trip for trades)."""
+def classify(verdict, ret_pct):
     if verdict == "BUY":
         return "correct" if ret_pct > ROUND_TRIP_PCT else "false_alarm"
     if verdict == "SELL":
         return "correct" if ret_pct < -ROUND_TRIP_PCT else "false_alarm"
-    if verdict == "WAIT":
-        if invested and ret_pct < -MISSED_MOVE_PCT:
-            return "missed_exit"
-        if not invested and ret_pct > MISSED_MOVE_PCT:
-            return "missed_move"
-        return "correct"
     return "no_call"
 
 
@@ -51,11 +39,10 @@ def append(log_path, entry):
     missing = [k for k in REQUIRED if k not in entry]
     if missing:
         raise ValueError(f"shadow log entry is missing {missing}")
-    entry = dict(entry, grade=entry.get("grade"))
     p = Path(log_path)
     p.parent.mkdir(parents=True, exist_ok=True)
     with p.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(entry, sort_keys=True) + "\n")
+        fh.write(json.dumps(dict(entry, grade=entry.get("grade")), sort_keys=True) + "\n")
 
 
 def read(log_path):
@@ -70,56 +57,35 @@ def write(log_path, entries):
 
 
 def grade(entries, dataset):
-    """Grade every ungraded entry that is at least 4 weeks old in the data."""
-    daily = {p: r for p, r in screen.main_bars(dataset).items() if p in screen.WEIGHTS}
-    close = {r[0]: r[4] for r in screen.build_basket(daily, screen.WEIGHTS, screen.TIMEFRAMES[screen.dataset_timeframe(dataset)])}
+    """Grade per-stock entries that are at least 4 weeks old in the data; leave everything else as it is."""
+    bars = screen.main_bars(dataset)
+    close = {pair: {r[0]: r[4] for r in rows} for pair, rows in bars.items()}
     out = []
     for e in entries:
-        e = dict(e)
-        base, later = e["last_daily_bar"], e["last_daily_bar"] + HORIZON_DAYS * screen.DAY
-        if e.get("grade") is None and base in close and later in close:
-            ret = 100 * (close[later] / close[base] - 1)
-            groups = {}
-            for g, s in e.get("group_scores", {}).items():
-                if abs(s) < GROUP_ABSTAIN_BELOW or ret == 0:
-                    groups[g] = "abstain"
-                else:
-                    groups[g] = "hit" if (s > 0) == (ret > 0) else "miss"
-            e["grade"] = {"return_4w_pct": round(ret, 2),
-                          "rule": classify(e["rule_verdict"], ret, e["invested"]),
-                          "agent": classify(e["agent_verdict"], ret, e["invested"]),
-                          "groups": groups}
-        out.append(e)
+        if "assets" not in e or e.get("grade") is not None:
+            out.append(e)
+            continue
+        base, later = e["last_bar"], e["last_bar"] + HORIZON_DAYS * screen.DAY
+        g = {}
+        for name, v in e["assets"].items():
+            c = close.get(PAIR_OF.get(name), {})
+            if base in c and later in c:
+                ret = 100 * (c[later] / c[base] - 1)
+                g[name] = {"return_4w_pct": round(ret, 2), "rule": classify(v.get("rule"), ret),
+                           "agent": classify(v.get("agent"), ret)}
+        out.append(dict(e, grade=g if g and len(g) == len(e["assets"]) else None))
     return out
 
 
-def suggest_weights(entries, base=None):
-    """Capped scorecard: weight x clip(1 + 0.25 x t, 0.25, 2.0), only after 20 graded calls per group."""
-    base = dict(base or combine.GROUP_WEIGHTS)
-    factors, evidence = {}, {}
-    for g in base:
-        xs = [1.0 if e["grade"]["groups"].get(g) == "hit" else -1.0
-              for e in entries if e.get("grade") and e["grade"]["groups"].get(g) in ("hit", "miss")]
-        evidence[g] = len(xs)
-        if len(xs) < MIN_EVIDENCE:
-            factors[g] = 1.0
-            continue
-        mean = sum(xs) / len(xs)
-        var = sum((x - mean) ** 2 for x in xs) / (len(xs) - 1)
-        t = math.copysign(math.inf, mean) if var == 0 and mean else (mean / math.sqrt(var / len(xs)) if var else 0.0)
-        factors[g] = min(CAP, max(FLOOR, 1 + SLOPE * t))
-    raw = {g: base[g] * factors[g] for g in base}
-    total = sum(raw.values())
-    return {"weights": {g: raw[g] / total for g in raw}, "evidence": evidence,
-            "changed": any(f != 1.0 for f in factors.values())}
-
-
 def summary(entries):
-    graded = [e for e in entries if e.get("grade")]
-    count = lambda key: {k: sum(1 for e in graded if e["grade"][key] == k)  # noqa: E731
-                         for k in ("correct", "false_alarm", "missed_move", "missed_exit", "no_call")}
-    return {"entries": len(entries), "graded": len(graded), "rule": count("rule"), "agent": count("agent"),
-            "scorecard": suggest_weights(entries)}
+    graded = [e for e in entries if "assets" in e and e.get("grade")]
+    kinds = ("correct", "false_alarm", "no_call")
+    count = {src: dict.fromkeys(kinds, 0) for src in ("rule", "agent")}
+    for e in graded:
+        for g in e["grade"].values():
+            for src in count:
+                count[src][g[src]] += 1
+    return {"entries": len([e for e in entries if "assets" in e]), "graded_entries": len(graded), **count}
 
 
 def main(argv=None):
@@ -141,7 +107,7 @@ def main(argv=None):
         elif args.command == "summary":
             print(json.dumps(summary(read(args.log)), indent=2))
         else:
-            print(json.dumps(read(args.log)[-args.n:], indent=2))
+            print(json.dumps([e for e in read(args.log) if "assets" in e][-args.n:], indent=2))
     except (OSError, ValueError, KeyError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

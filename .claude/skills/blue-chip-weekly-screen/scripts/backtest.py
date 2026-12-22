@@ -20,6 +20,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ratings  # noqa: E402
 import screen  # noqa: E402
 
 
@@ -30,7 +31,7 @@ def weekday(ts):
 RUN_UTC_SECONDS = 21 * 3600 + 20 * 60      # the Friday screen runs at 23:20 South Africa time = 21:20 UTC
 
 
-RULES = ("basket", "vote")
+RULES = ("stocks", "basket", "vote")
 
 
 def run(dataset, fee=0.01, start=None, rule="basket"):
@@ -99,6 +100,57 @@ def run(dataset, fee=0.01, start=None, rule="basket"):
     }
 
 
+def run_per_stock(dataset, fee=0.01, start=None):
+    """Replay the per-stock rule (TradingView-style Summary: BUY on Buy/Strong buy, SELL on Sell/Strong sell) for
+    each asset on its own, on the same Friday timing as run(). Each asset starts in cash; BUY when flat buys,
+    SELL when held sells, NEUTRAL keeps the position. fee is per side (Luno: 1%)."""
+    timeframe = screen.dataset_timeframe(dataset)
+    step = screen.TIMEFRAMES[timeframe]
+    out = {}
+    for pair in list(screen.WEIGHTS) + [screen.ANTX]:
+        rows = screen.main_bars(dataset).get(pair) or []
+        close = {r[0]: r[4] for r in rows}
+        idx = {r[0]: i for i, r in enumerate(rows)}
+        pos, entry, eq, prev = False, None, 1.0, None
+        trips, counts, first = [], {}, None
+        for r in rows[60:]:
+            t = r[0]
+            run_ts = t - t % screen.DAY + RUN_UTC_SECONDS
+            if weekday(t) != 4 or not (t <= run_ts < t + step) or (t - step) not in idx:
+                continue
+            if start is not None and t < start:
+                continue
+            sig = ratings.rate(rows[:idx[t - step] + 1])["signal"]
+            counts[sig] = counts.get(sig, 0) + 1
+            first = first or t
+            if pos and prev is not None:
+                eq *= close[t] / close[prev]
+            prev = t
+            if not pos and sig == "BUY":
+                pos, entry = True, t
+                eq *= 1 - fee
+            elif pos and sig == "SELL":
+                pos = False
+                eq *= 1 - fee
+                trips.append({"buy": screen._utc(entry)[:10], "sell": screen._utc(t)[:10],
+                              "return_pct": round(100 * (close[t] / close[entry] - 1), 2)})
+        if pos and prev is not None:
+            eq *= rows[-1][4] / close[prev]
+        name = screen.NAMES[pair]
+        out[name] = {
+            "decisions": sum(counts.values()), "signals": counts,
+            "strategy_pct": round(100 * (eq - 1), 2),
+            "buy_and_hold_pct": round(100 * (rows[-1][4] / close[first] - 1), 2) if first else None,
+            "round_trips": trips, "ends_invested": pos,
+            "fee_trades": 2 * len(trips) + (1 if pos else 0),
+        }
+    rated = [a for a in out.values() if a["decisions"]]
+    avg = lambda key: round(sum(a[key] for a in rated) / len(rated), 2) if rated else None  # noqa: E731
+    return {"timeframe": timeframe, "rule": "per-stock ratings", "fee_per_side": fee, "assets": out,
+            "equal_weight_strategy_pct": avg("strategy_pct"), "equal_weight_buy_and_hold_pct": avg("buy_and_hold_pct"),
+            "not_tested": ["spreads and slippage beyond the fee", "the agent team (shadow only)"]}
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--input-json", help="Dataset saved by screen.py --save-data")
@@ -106,8 +158,8 @@ def main(argv=None):
     ap.add_argument("--timeframe", choices=sorted(screen.TIMEFRAMES), default=screen.DEFAULT_TIMEFRAME,
                     help="Bar size when fetching (default 4h); a saved dataset keeps its own")
     ap.add_argument("--start", help="Only count decisions from this date, YYYY-MM-DD (UTC)")
-    ap.add_argument("--rule", choices=RULES, default="basket",
-                    help="basket: the live basket rule (default); vote: the per-asset bundle vote")
+    ap.add_argument("--rule", choices=RULES, default="stocks",
+                    help="stocks: per-stock TradingView-style ratings (default); basket and vote: the old bundle rules")
     args = ap.parse_args(argv)
     try:
         if args.input_json:
@@ -115,7 +167,7 @@ def main(argv=None):
                 ds = json.load(fh)
         else:
             ds = {"timeframe": args.timeframe, "main": {}}
-            for p in screen.WEIGHTS:
+            for p in list(screen.WEIGHTS) + [screen.ANTX]:
                 ds["main"][p] = screen.fetch_ohlc(p, screen.INTERVAL_MINUTES[args.timeframe])
     except (screen.DataError, OSError, ValueError) as exc:
         print(f"ERROR: could not load data: {exc}", file=sys.stderr)
@@ -123,8 +175,11 @@ def main(argv=None):
     start = None
     if args.start:
         start = int(dt.datetime.strptime(args.start, "%Y-%m-%d").replace(tzinfo=dt.timezone.utc).timestamp())
-    res = run(ds, args.fee, start, args.rule)
-    res.pop("log")
+    if args.rule == "stocks":
+        res = run_per_stock(ds, args.fee, start)
+    else:
+        res = run(ds, args.fee, start, args.rule)
+        res.pop("log")
     print(json.dumps(res, indent=2))
     return 0
 

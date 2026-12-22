@@ -55,3 +55,19 @@ def test_vote_rule_can_be_backtested_with_the_same_timing():
     vote = backtest.run(ds, fee=0.0, rule="vote")
     assert vote["rule"] == "vote" and basket["rule"] == "basket"
     assert [d["executed"] for d in vote["log"]] == [d["executed"] for d in basket["log"]]
+
+
+def test_per_stock_backtest_trades_each_asset_on_its_own_signal():
+    H4 = 4 * 3600
+    n = 6 * 120
+    rising = [100 * (1 + 0.001 * i) * (1 + 0.004 * ((i % 9) - 4)) for i in range(n)]
+    falling = [100 * (1 - 0.0008 * i) * (1 + 0.004 * ((i % 9) - 4)) for i in range(n)]
+    main = {p: bars(rising if k % 2 == 0 else falling, step=H4) for k, p in enumerate(screen.WEIGHTS)}
+    main[screen.ANTX] = bars(rising, step=H4)
+    res = backtest.run_per_stock({"timeframe": "4h", "main": main}, fee=0.01)
+    assert res["rule"] == "per-stock ratings" and len(res["assets"]) == 10
+    nv = res["assets"]["NVDA"]                      # rising series
+    assert nv["decisions"] >= 15 and nv["signals"].get("BUY", 0) > 0
+    for a in res["assets"].values():
+        assert a["fee_trades"] == 2 * len(a["round_trips"]) + (1 if a["ends_invested"] else 0)
+    assert "equal_weight_strategy_pct" in res and "equal_weight_buy_and_hold_pct" in res
