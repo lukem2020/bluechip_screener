@@ -71,8 +71,8 @@ def write(log_path, entries):
 
 def grade(entries, dataset):
     """Grade every ungraded entry that is at least 4 weeks old in the data."""
-    daily = {p: r for p, r in dataset.get("daily", {}).items() if p in screen.WEIGHTS}
-    close = {r[0]: r[4] for r in screen.build_basket(daily, screen.WEIGHTS)}
+    daily = {p: r for p, r in screen.main_bars(dataset).items() if p in screen.WEIGHTS}
+    close = {r[0]: r[4] for r in screen.build_basket(daily, screen.WEIGHTS, screen.TIMEFRAMES[screen.dataset_timeframe(dataset)])}
     out = []
     for e in entries:
         e = dict(e)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Blue Chip+ weekly screen engine (standard library only).
 
-Fetches daily and 4h bars from Kraken's free public API, builds the weighted
+Fetches 4h bars (the default timeframe; daily is an option) from Kraken's free public API, builds the weighted
 basket, computes EMA20/EMA50/RSI14/ATR14 and breadth, and applies the skill's
 BUY / WAIT / SELL rules for the basket and the separate ANTX rules. It prints a
 JSON report. It never places trades and it does not check macro events: a BUY
@@ -42,8 +42,25 @@ NAMES = {
 }
 MIN_BASKET_BARS = 60
 MIN_BASKET_WEIGHT = 0.70      # below this share of the bundle: NO_VERDICT
-STALE_DAILY_SLACK_DAYS = 1    # tolerated delay beyond the latest closed daily bar
 STALE_4H_SECONDS = 12 * 3600  # 4h timing older than this is dropped
+
+# One timeframe for the basket, every asset and ANTX. 4h is the default; daily stays available.
+TIMEFRAMES = {"4h": H4, "1d": DAY}
+INTERVAL_MINUTES = {"4h": 240, "1d": 1440}
+DEFAULT_TIMEFRAME = "4h"
+STALE_SLACK = {"4h": 3 * H4, "1d": DAY}   # tolerated delay beyond the newest closed bar
+
+
+def dataset_timeframe(dataset):
+    """Timeframe of a dataset; older datasets saved with a "daily" key are daily."""
+    if dataset.get("timeframe") in TIMEFRAMES:
+        return dataset["timeframe"]
+    return "1d" if "daily" in dataset and "main" not in dataset else DEFAULT_TIMEFRAME
+
+
+def main_bars(dataset):
+    """The bars the basket and every asset use ("main"; "daily" in older datasets)."""
+    return dataset["main"] if "main" in dataset else dataset.get("daily", {})
 
 
 class DataError(Exception):
@@ -102,18 +119,21 @@ def fetch_ohlc(pair, interval):
     return validate_rows(pair, rows)
 
 
-def fetch_all(pause=1.0):
-    """Fetch every pair the screen needs. Returns (dataset, missing)."""
-    data = {"daily": {}, "4h": {}}
+def fetch_all(timeframe=DEFAULT_TIMEFRAME, pause=1.0):
+    """Fetch every pair on one timeframe (plus 4h timing bars when that is not 4h). Returns (dataset, missing)."""
+    data = {"timeframe": timeframe, "main": {}}
     missing = []
-    jobs = [("daily", p, 1440) for p in list(WEIGHTS) + [ANTX]]
-    jobs += [("4h", p, 240) for p in TIMING_PAIRS]
+    jobs = [("main", p, INTERVAL_MINUTES[timeframe]) for p in list(WEIGHTS) + [ANTX]]
+    if timeframe != "4h":
+        data["4h"] = {}
+        jobs += [("4h", p, 240) for p in TIMING_PAIRS]
     for kind, pair, interval in jobs:
         try:
             data[kind][pair] = fetch_ohlc(pair, interval)
         except (DataError, OSError, ValueError) as exc:
             missing.append(f"{kind} {pair}: {exc}")
-        time.sleep(pause)
+        if pause:
+            time.sleep(pause)
     return data, missing
 
 
@@ -168,8 +188,8 @@ def atr(rows, n=14):
 
 # --------------------------------------------------------------- basket
 
-def build_basket(data, weights):
-    """Weighted basket index [t, o, h, l, c] starting at 100.
+def build_basket(data, weights, step=DAY):
+    """Weighted basket index [t, o, h, l, c] starting at 100, on bars of `step` seconds.
 
     The basket starts when every long-history asset (at least half the longest
     history) has data. Each day uses the assets that have bars on both the
@@ -185,9 +205,9 @@ def build_basket(data, weights):
     end = min(have[p][-1][0] for p in core)
     by_t = {p: {r[0]: r for r in rows} for p, rows in have.items()}
     idx = [[start, 100.0, 100.0, 100.0, 100.0]]
-    t = start + DAY
+    t = start + step
     while t <= end:
-        prev = t - DAY
+        prev = t - step
         avail = [p for p in have if prev in by_t[p] and t in by_t[p]]
         if avail:
             total = sum(weights[p] for p in avail)
@@ -202,7 +222,7 @@ def build_basket(data, weights):
                 l_ += w * bar[3] / base
                 c += w * bar[4] / base
             idx.append([t, pc * o, pc * h, pc * l_, pc * c])
-        t += DAY
+        t += step
     return idx
 
 
@@ -271,11 +291,13 @@ def evaluate(dataset, as_of=None, now=None):
     if less than MIN_BASKET_WEIGHT of the bundle remains, the basket verdict is
     NO_VERDICT.
     """
-    daily = dataset.get("daily", {})
-    four = dataset.get("4h", {})
+    timeframe = dataset_timeframe(dataset)
+    step = TIMEFRAMES[timeframe]
+    daily = main_bars(dataset)          # the main bars (4h by default); name kept from the daily version
+    four = dataset.get("4h") or ({p: daily[p] for p in TIMING_PAIRS if p in daily} if timeframe == "4h" else {})
     if as_of is not None:
         daily = {p: _cut(r, as_of) for p, r in daily.items()}
-        four = {p: [b for b in r if b[0] + H4 <= as_of + DAY] for p, r in four.items()}
+        four = {p: [b for b in r if b[0] + H4 <= as_of + step] for p, r in four.items()}
     daily = {p: r for p, r in daily.items() if r}
 
     invalid, stale, stale_4h = [], [], []
@@ -286,9 +308,9 @@ def evaluate(dataset, as_of=None, now=None):
             invalid.append(NAMES.get(p, p))
             del daily[p]
     if now is not None:
-        newest_closed = (int(now) // DAY) * DAY - DAY
+        newest_closed = (int(now) // step) * step - step
         for p in list(daily):
-            if daily[p][-1][0] < newest_closed - STALE_DAILY_SLACK_DAYS * DAY:
+            if daily[p][-1][0] < newest_closed - STALE_SLACK[timeframe]:
                 stale.append(NAMES.get(p, p))
                 del daily[p]
         for p in list(four):
@@ -328,7 +350,7 @@ def evaluate(dataset, as_of=None, now=None):
     above = [p for p in counted if assets[p]["above_ema50"]]
     breadth = {"up": len(above), "n": len(counted), "above_ema50": [NAMES[p] for p in above]}
 
-    idx = build_basket(daily, WEIGHTS)
+    idx = build_basket(daily, WEIGHTS, step)
     if status == "FAILED":
         basket = {"verdict": "NO_VERDICT", "macro_check_required": False,
                   "reason": f"only {available:.0%} of the bundle has valid, current data"}
@@ -343,9 +365,11 @@ def evaluate(dataset, as_of=None, now=None):
         basket = basket_verdict(snap)
         basket.update({k: _r(v) for k, v in snap.items() if k not in ("breadth_up", "breadth_n")})
         basket["close_vs_ema20_atr"] = _r((snap["close"] - snap["ema20"]) / snap["atr"])
-        basket["change_5d_pct"] = _r(100 * (c[-1] / c[-6] - 1))
-        basket["change_20d_pct"] = _r(100 * (c[-1] / c[-21] - 1))
-        basket["atr_method"] = "Wilder ATR14 on weighted daily OHLC"
+        per_day = DAY // step
+        back = lambda days: c[-(days * per_day + 1)] if len(c) > days * per_day else c[0]  # noqa: E731
+        basket["change_5d_pct"] = _r(100 * (c[-1] / back(5) - 1))
+        basket["change_20d_pct"] = _r(100 * (c[-1] / back(20) - 1))
+        basket["atr_method"] = f"Wilder ATR14 on weighted {timeframe} OHLC"
 
     timing = {}
     for p, label in TIMING_PAIRS.items():
@@ -369,8 +393,11 @@ def evaluate(dataset, as_of=None, now=None):
     return {
         "data_source": "Kraken public API (free, no key)",
         "engine_sha256": _engine_sha256(),
+        "timeframe": timeframe,
         "data_quality": data_quality,
-        "last_daily_bar": last_daily,
+        "last_bar": last_daily,
+        "last_bar_utc": _utc(last_daily),
+        "last_daily_bar": last_daily,          # older name for last_bar, kept for existing readers
         "last_daily_bar_utc": _utc(last_daily),
         "last_4h_bar_utc": _utc(last_4h),
         "basket": basket,
@@ -393,7 +420,9 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--input-json", help="Use a saved dataset instead of fetching from Kraken")
     ap.add_argument("--save-data", help="Write the fetched raw bars to this file")
-    ap.add_argument("--as-of", help="Last daily bar to use, YYYY-MM-DD (UTC)")
+    ap.add_argument("--as-of", help="Use only bars up to this date, YYYY-MM-DD (UTC)")
+    ap.add_argument("--timeframe", choices=sorted(TIMEFRAMES), default=DEFAULT_TIMEFRAME,
+                    help="Bar size for the basket, every asset and ANTX (default 4h)")
     ap.add_argument("--output", help="Write the report here as well as to stdout")
     args = ap.parse_args(argv)
 
@@ -403,15 +432,15 @@ def main(argv=None):
             with open(args.input_json, encoding="utf-8") as fh:
                 dataset = json.load(fh)
         else:
-            dataset, missing = fetch_all()
+            dataset, missing = fetch_all(timeframe=args.timeframe)
             if args.save_data:
                 with open(args.save_data, "w", encoding="utf-8") as fh:
                     json.dump(dataset, fh)
     except (OSError, ValueError) as exc:
         print(f"ERROR: could not load data: {exc}", file=sys.stderr)
         return 1
-    if not dataset.get("daily"):
-        print("ERROR: no daily data. If api.kraken.com is blocked by the network policy, say so; "
+    if not main_bars(dataset):
+        print("ERROR: no bars. If api.kraken.com is blocked by the network policy, say so; "
               "do not try other hosts. Details: " + "; ".join(missing), file=sys.stderr)
         return 1
 

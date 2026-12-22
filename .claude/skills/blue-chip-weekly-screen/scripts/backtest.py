@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Backtest the Blue Chip+ basket rules on Kraken daily history.
 
-Uses screen.evaluate() for every decision, so the backtest applies exactly the
+Uses screen.evaluate() for every decision, on the dataset's timeframe (4h by default), so the backtest applies exactly the
 same rules as the Friday screen. Each Friday the signal comes from Thursday's
-closed daily bar (what a Friday 23:20 SA run sees) and the trade is filled at
-Friday's daily close. The 48-hour macro veto is NOT applied (no historical event
-calendar), and ANTX is not traded. Fees are a per-side assumption.
+closed bar before 21:20 UTC (what a Friday 23:20 SA run sees) and the trade is filled at
+the close of the bar that contains 21:20 UTC. The 48-hour macro veto is NOT applied (no historical event
+calendar), and ANTX is not traded. Fees default to Luno's 1% per side.
 
 Usage:
-  python3 -I backtest.py                        # fetch Kraken daily history
+  python3 -I backtest.py                        # fetch Kraken 4h history (about 120 days)
+  python3 -I backtest.py --timeframe 1d         # daily history instead
   python3 -I backtest.py --input-json data.json # reuse a dataset saved by screen.py
 """
 
@@ -26,18 +27,29 @@ def weekday(ts):
     return dt.datetime.fromtimestamp(ts, dt.timezone.utc).weekday()
 
 
-def run(dataset, fee=0.005):
-    daily = {p: r for p, r in dataset["daily"].items() if p in screen.WEIGHTS}
-    idx = screen.build_basket(daily, screen.WEIGHTS)
+RUN_UTC_SECONDS = 21 * 3600 + 20 * 60      # the Friday screen runs at 23:20 South Africa time = 21:20 UTC
+
+
+def run(dataset, fee=0.01, start=None):
+    """Replay the basket rules weekly. Each Friday the signal uses the last bar closed before 21:20 UTC and the
+    trade fills at the close of the bar that contains 21:20 UTC (daily: Thursday signal, Friday close; 4h:
+    the 16:00 bar's signal, the 20:00 bar's close). fee is per side (Luno: 1%)."""
+    timeframe = screen.dataset_timeframe(dataset)
+    step = screen.TIMEFRAMES[timeframe]
+    bars = {p: r for p, r in screen.main_bars(dataset).items() if p in screen.WEIGHTS}
+    idx = screen.build_basket(bars, screen.WEIGHTS, step)
     close = {r[0]: r[4] for r in idx}
     times = [r[0] for r in idx]
     log, trips = [], []
     pos, entry, eq, peak, mdd, prev = False, None, 1.0, 1.0, 0.0, None
     for t in times[screen.MIN_BASKET_BARS:]:
-        fri = t + screen.DAY
-        if weekday(fri) != 4 or fri not in close:
+        run_ts = t - t % screen.DAY + RUN_UTC_SECONDS
+        if weekday(t) != 4 or not (t <= run_ts < t + step) or (t - step) not in close:
             continue
-        verdict = screen.evaluate({"daily": daily}, as_of=t)["basket"]["verdict"]
+        if start is not None and t < start:
+            continue
+        fri = t
+        verdict = screen.evaluate({"timeframe": timeframe, "main": bars}, as_of=t - step)["basket"]["verdict"]
         if prev is not None and pos:
             eq *= close[fri] / close[prev]
         prev = fri
@@ -65,6 +77,7 @@ def run(dataset, fee=0.005):
     for d in log:
         counts[d["verdict"]] = counts.get(d["verdict"], 0) + 1
     return {
+        "timeframe": timeframe,
         "period": [screen._utc(first)[:10], screen._utc(idx[-1][0])[:10]],
         "decisions": len(log),
         "signals": counts,
@@ -76,27 +89,34 @@ def run(dataset, fee=0.005):
         "weeks_invested_pct": round(100 * sum(d["invested"] for d in log) / len(log), 1),
         "round_trips": trips,
         "log": log,
-        "not_tested": ["48-hour macro veto", "ANTX", "real Luno fees and spreads"],
+        "fee_trades": 2 * len(trips) + (1 if pos else 0),
+        "not_tested": ["48-hour macro veto", "ANTX", "spreads and slippage beyond the Luno fee"],
     }
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--input-json", help="Dataset saved by screen.py --save-data")
-    ap.add_argument("--fee", type=float, default=0.005, help="Assumed fee per side (default 0.005)")
+    ap.add_argument("--fee", type=float, default=0.01, help="Fee per side (default 0.01, Luno's 1%%)")
+    ap.add_argument("--timeframe", choices=sorted(screen.TIMEFRAMES), default=screen.DEFAULT_TIMEFRAME,
+                    help="Bar size when fetching (default 4h); a saved dataset keeps its own")
+    ap.add_argument("--start", help="Only count decisions from this date, YYYY-MM-DD (UTC)")
     args = ap.parse_args(argv)
     try:
         if args.input_json:
             with open(args.input_json, encoding="utf-8") as fh:
                 ds = json.load(fh)
         else:
-            ds = {"daily": {}}
+            ds = {"timeframe": args.timeframe, "main": {}}
             for p in screen.WEIGHTS:
-                ds["daily"][p] = screen.fetch_ohlc(p, 1440)
+                ds["main"][p] = screen.fetch_ohlc(p, screen.INTERVAL_MINUTES[args.timeframe])
     except (screen.DataError, OSError, ValueError) as exc:
         print(f"ERROR: could not load data: {exc}", file=sys.stderr)
         return 1
-    res = run(ds, args.fee)
+    start = None
+    if args.start:
+        start = int(dt.datetime.strptime(args.start, "%Y-%m-%d").replace(tzinfo=dt.timezone.utc).timestamp())
+    res = run(ds, args.fee, start)
     res.pop("log")
     print(json.dumps(res, indent=2))
     return 0

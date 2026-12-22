@@ -11,7 +11,8 @@ stale data) fails loudly before the Friday screen runs:
     "volume", int count] with numeric strings
   - closed bars pass screen.validate_rows (finite, positive, consistent OHLC,
     increasing time)
-  - the latest closed bar is current, and there is enough history
+  - the latest closed bar is current, and there is enough history (on the screen's
+    default timeframe, 4h)
   - every pair is still listed with status "online"
 
 Exits 1 and lists every failure if anything is wrong; exits 0 otherwise.
@@ -29,9 +30,7 @@ import screen  # noqa: E402
 
 DAY, H4 = screen.DAY, screen.H4
 PAIRS_URL = "https://api.kraken.com/0/public/AssetPairs"
-MIN_DAILY_BARS = 60          # basket pairs (EMA50 needs at least this)
-MIN_ANTX_DAILY_BARS = 20
-MIN_4H_BARS = 51
+MIN_BARS = 60                # every pair on the screen's timeframe (EMA50 needs at least this)
 STALE_4H_SECONDS = 12 * 3600
 
 
@@ -117,9 +116,8 @@ def check_listings():
 def run(now=None, pause=1.0):
     now = time.time() if now is None else now
     fails = check_listings()
-    jobs = [(p, 1440, MIN_DAILY_BARS) for p in screen.WEIGHTS]
-    jobs.append((screen.ANTX, 1440, MIN_ANTX_DAILY_BARS))
-    jobs += [(p, 240, MIN_4H_BARS) for p in screen.TIMING_PAIRS]
+    interval = screen.INTERVAL_MINUTES[screen.DEFAULT_TIMEFRAME]
+    jobs = [(p, interval, MIN_BARS) for p in list(screen.WEIGHTS) + [screen.ANTX]]
     for pair, interval, min_bars in jobs:
         fails += check_ohlc(pair, interval, now, min_bars)
         if pause:
@@ -135,7 +133,7 @@ def main(argv=None):
             print(f"  - {f}", file=sys.stderr)
         print("The Friday screen may give wrong or no results until this is fixed.", file=sys.stderr)
         return 1
-    print(f"Kraken contract OK: {len(screen.WEIGHTS) + 1} daily and {len(screen.TIMING_PAIRS)} 4h pairs checked "
+    print(f"Kraken contract OK: {len(screen.WEIGHTS) + 1} pairs checked on {screen.DEFAULT_TIMEFRAME} bars "
           f"at {screen._utc(time.time())}")
     return 0
 

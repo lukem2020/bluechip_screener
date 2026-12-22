@@ -28,3 +28,22 @@ def test_never_invested_means_zero_return_and_fees_reduce_returns():
     assert res["strategy_pct"] == 0.0
     up = dataset(lambda i, k: 100 * (1 + 0.003 * i) * (1 + 0.02 * ((i + k) % 7 - 3) / 3))
     assert backtest.run(up, fee=0.01)["strategy_pct"] <= backtest.run(up, fee=0.0)["strategy_pct"]
+
+
+def test_4h_backtest_decides_once_a_week_on_the_friday_2000_bar():
+    H4 = 4 * 3600
+    n = 6 * 120
+    ds = {"timeframe": "4h", "main": {p: bars([100 * (1 + 0.0005 * i) * (1 + 0.01 * ((i + k) % 7 - 3) / 3)
+                                                for i in range(n)], step=H4)
+                                         for k, p in enumerate(screen.WEIGHTS)}}
+    res = backtest.run(ds, fee=0.01)
+    assert res["timeframe"] == "4h" and res["decisions"] >= 15
+    for d in res["log"]:
+        when = backtest.dt.datetime.fromtimestamp(d["executed"], backtest.dt.timezone.utc)
+        assert when.weekday() == 4 and when.hour == 20
+    assert res["fee_per_side"] == 0.01
+
+
+def test_default_fee_is_lunos_one_percent():
+    import inspect
+    assert inspect.signature(backtest.run).parameters["fee"].default == 0.01
