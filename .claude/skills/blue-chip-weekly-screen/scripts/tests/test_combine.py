@@ -35,6 +35,7 @@ def all_reports(signal="bullish", conf=80, opp="yes"):
 
 
 FULL_JUDGE = {a: 100 for a in combine.AGENTS}
+ALL = list(combine.GROUPS)
 
 
 # ---------- validation ----------
@@ -81,13 +82,13 @@ def test_worked_example_from_design():
         "risk": report("risk", per_asset={"NVDA": ("bearish", 60)}),
     }
     judge = dict(FULL_JUDGE, technical=90, risk=50)
-    res = combine.combine(reps, judge)
+    res = combine.combine(reps, judge, groups=ALL)
     assert res["assets"]["NVDA"] == pytest.approx((63 + 0 + 40 - 30) / 4)
 
 
 def test_bundle_score_uses_bundle_weights():
     reps = {a: report(a, per_asset={"BTC": ("bearish", 100)}) for a in combine.AGENTS}
-    res = combine.combine(reps, FULL_JUDGE)
+    res = combine.combine(reps, FULL_JUDGE, groups=ALL)
     assert res["assets"]["BTC"] == pytest.approx(-100)
     assert res["bundle_score"] == pytest.approx(-20)           # BTC is 20% of the bundle
 
@@ -96,7 +97,7 @@ def test_two_company_beliefs_share_one_weight():
     reps = all_reports("neutral", 0, "no")
     reps["company_cautious"] = report("company_cautious", "bullish", 100)
     reps["company_opportunistic"] = report("company_opportunistic", "bearish", 100)
-    assert combine.combine(reps, FULL_JUDGE)["bundle_score"] == pytest.approx(0)
+    assert combine.combine(reps, FULL_JUDGE, groups=ALL)["bundle_score"] == pytest.approx(0)
 
 
 def test_invalid_or_unjudged_report_is_dropped_and_listed():
@@ -104,7 +105,7 @@ def test_invalid_or_unjudged_report_is_dropped_and_listed():
     reps["macro"]["assets"][0]["signal"] = "moon"
     judge = dict(FULL_JUDGE)
     del judge["risk"]
-    res = combine.combine(reps, judge)
+    res = combine.combine(reps, judge, groups=ALL)
     assert "macro" in res["dropped"] and "risk" in res["dropped"]
     assert res["groups_used"] == ["technical", "company"]
     assert res["status"] == "NO_VERDICT"                        # fewer than 3 of 4 groups
@@ -113,13 +114,14 @@ def test_invalid_or_unjudged_report_is_dropped_and_listed():
 def test_opportunity_count_needs_both_company_beliefs():
     reps = all_reports(opp="yes")
     reps["company_opportunistic"]["bundle_view"]["has_opportunity"] = "no"
-    assert combine.combine(reps, FULL_JUDGE)["opportunity_groups"] == 3
+    assert combine.combine(reps, FULL_JUDGE, groups=ALL)["opportunity_groups"] == 3
 
 
 # ---------- decision ----------
 
-def decide(score=50, opp=4, veto=None, invested=False, expected=5.0, hard=None, status="OK"):
-    combined = {"status": status, "bundle_score": score, "opportunity_groups": opp, "veto": veto}
+def decide(score=50, opp=4, veto=None, invested=False, expected=5.0, hard=None, status="OK", opp_required=3):
+    combined = {"status": status, "bundle_score": score, "opportunity_groups": opp, "veto": veto,
+                "opportunity_required": opp_required}
     return combine.decide(combined, hard or {"force": None, "block_buy": False, "reasons": []},
                           invested=invested, expected_move_pct=expected)
 
@@ -154,3 +156,31 @@ def test_hard_rule_overrides_everything():
 
 def test_no_verdict_passes_through():
     assert decide(status="NO_VERDICT")["verdict"] == "NO_VERDICT"
+
+
+# ---------- active two-agent team (technical + risk) ----------
+
+def test_active_team_is_technical_and_risk_at_half_weight_each():
+    assert combine.ACTIVE_GROUPS == ["technical", "risk"]
+    assert combine.group_weights(combine.ACTIVE_GROUPS) == {"technical": 0.5, "risk": 0.5}
+
+
+def test_two_agent_team_needs_both_groups_and_ignores_switched_off_reports():
+    reps = {"technical": report("technical", "bullish", 80, "yes"), "risk": report("risk", "bearish", 40, "yes"),
+            "macro": report("macro", "bearish", 100, "yes")}                  # switched off: must be ignored
+    res = combine.combine(reps, {"technical": 100, "risk": 50, "macro": 100})
+    assert res["groups_used"] == ["technical", "risk"]
+    assert res["bundle_score"] == pytest.approx((80 - 20) / 2)
+    assert res["groups_required"] == 2 and res["opportunity_required"] == 2
+    assert res["opportunity_groups"] == 2 and res["status"] == "OK"
+    assert "macro" not in res["dropped"]
+
+
+def test_two_agent_team_without_risk_report_gives_no_verdict():
+    res = combine.combine({"technical": report("technical", "bullish", 80, "yes")}, {"technical": 100})
+    assert res["status"] == "NO_VERDICT" and res["dropped"]["risk"] == "missing"
+
+
+def test_buy_with_two_groups_requires_both_to_see_opportunity():
+    assert decide(score=50, opp=2, opp_required=2)["verdict"] == "BUY"
+    assert decide(score=50, opp=1, opp_required=2)["verdict"] == "WAIT"

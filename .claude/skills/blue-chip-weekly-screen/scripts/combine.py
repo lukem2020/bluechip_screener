@@ -16,6 +16,7 @@ Usage:
 
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -27,14 +28,27 @@ BUNDLE_WEIGHTS = {"NVDA": 0.10, "GOOGL": 0.10, "AAPL": 0.10, "MSFT": 0.10, "AMZN
 GROUPS = {"technical": ["technical"], "macro": ["macro"],
           "company": ["company_cautious", "company_opportunistic"], "risk": ["risk"]}
 AGENTS = [a for members in GROUPS.values() for a in members]
-GROUP_WEIGHTS = {"technical": 0.25, "macro": 0.25, "company": 0.25, "risk": 0.25}
+# Groups switched on for the Friday run. Macro and company are switched off (their agent files are kept in
+# .claude/agents-disabled/); add them back here to re-enable them.
+ACTIVE_GROUPS = ["technical", "risk"]
+
+
+def group_weights(groups):
+    """Equal weight for each active group."""
+    return {g: 1 / len(groups) for g in groups}
+
+
+GROUP_WEIGHTS = group_weights(ACTIVE_GROUPS)
 
 # Frozen before shadow mode starts (design section 7). Do not tune on results.
 BUY_THRESHOLD = 35
 SELL_THRESHOLD = -35
-MIN_OPPORTUNITY_GROUPS = 3
+REQUIRED_SHARE = 0.75           # 3 of 4 groups; with 2 active groups this means both
 MIN_EXPECTED_MOVE_PCT = 4.0      # 2x the 2% Luno round trip
-MIN_GROUPS_FOR_VERDICT = 3
+
+
+def required(n_groups):
+    return math.ceil(REQUIRED_SHARE * n_groups)
 
 SIGNS = {"bullish": 1, "neutral": 0, "bearish": -1}
 
@@ -81,11 +95,14 @@ def asset_score(signal, confidence, judge_score):
     return SIGNS[signal] * confidence * judge_score / 100
 
 
-def combine(reports, judge_scores, group_weights=None):
-    """Combine validated, judged reports. Invalid or unjudged reports are dropped and listed."""
-    group_weights = group_weights or GROUP_WEIGHTS
+def combine(reports, judge_scores, weights=None, groups=None):
+    """Combine validated, judged reports from the active groups. Invalid or unjudged reports are dropped
+    and listed; reports from switched-off groups are ignored."""
+    groups = list(groups or ACTIVE_GROUPS)
+    weights = weights or group_weights(groups)
+    active_agents = [a for g in groups for a in GROUPS[g]]
     used, dropped = {}, {}
-    for agent in AGENTS:
+    for agent in active_agents:
         rep = reports.get(agent)
         if rep is None:
             dropped[agent] = "missing"
@@ -101,7 +118,7 @@ def combine(reports, judge_scores, group_weights=None):
             continue
         used[agent] = (rep, js)
 
-    groups_used = [g for g, members in GROUPS.items() if any(m in used for m in members)]
+    groups_used = [g for g in groups if any(m in used for m in GROUPS[g])]
     group_asset = {}
     for g in groups_used:
         members = [m for m in GROUPS[g] if m in used]
@@ -115,9 +132,9 @@ def combine(reports, judge_scores, group_weights=None):
             group_asset[g][asset] = sum(vals) / len(vals)
 
     assets, bundle = {}, 0.0
-    total_w = sum(group_weights[g] for g in groups_used)
+    total_w = sum(weights[g] for g in groups_used)
     for asset, bw in BUNDLE_WEIGHTS.items():
-        val = (sum(group_weights[g] * group_asset[g][asset] for g in groups_used) / total_w) if total_w else 0.0
+        val = (sum(weights[g] * group_asset[g][asset] for g in groups_used) / total_w) if total_w else 0.0
         assets[asset] = val
         bundle += bw * val
     group_bundle = {g: sum(BUNDLE_WEIGHTS[a] * group_asset[g][a] for a in BUNDLE_WEIGHTS) for g in groups_used}
@@ -128,12 +145,14 @@ def combine(reports, judge_scores, group_weights=None):
         if all(used[m][0]["bundle_view"]["has_opportunity"] == "yes" for m in members) and len(members) == len(GROUPS[g]):
             opp += 1
     veto = used["risk"][0].get("veto") if "risk" in used else None
-    status = "OK" if len(groups_used) >= MIN_GROUPS_FOR_VERDICT else "NO_VERDICT"
+    need = required(len(groups))
+    status = "OK" if len(groups_used) >= need else "NO_VERDICT"
     return {"status": status, "bundle_score": round(bundle, 2),
             "assets": {a: round(v, 2) for a, v in assets.items()},
             "group_scores": {g: round(v, 2) for g, v in group_bundle.items()},
             "groups_used": groups_used, "dropped": dropped,
             "opportunity_groups": opp, "veto": veto,
+            "groups_active": groups, "groups_required": need, "opportunity_required": need,
             "judge_scores": {a: used[a][1] for a in used}}
 
 
@@ -141,7 +160,7 @@ def decide(combined, hard, invested, expected_move_pct):
     """Turn the combined score into BUY / WAIT / SELL / NO_VERDICT with reasons (design sections 7-8)."""
     reasons = list(hard.get("reasons", []))
     if combined["status"] != "OK":
-        return {"verdict": "NO_VERDICT", "reasons": reasons + ["fewer than 3 of 4 agent groups reported validly"]}
+        return {"verdict": "NO_VERDICT", "reasons": reasons + ["too few agent groups reported validly"]}
     if hard.get("force"):
         return {"verdict": hard["force"], "reasons": reasons}
     score, veto = combined["bundle_score"], combined.get("veto")
@@ -154,8 +173,9 @@ def decide(combined, hard, invested, expected_move_pct):
     blocks = []
     if score < BUY_THRESHOLD:
         blocks.append(f"bundle score {score} below {BUY_THRESHOLD}")
-    if combined["opportunity_groups"] < MIN_OPPORTUNITY_GROUPS:
-        blocks.append(f"only {combined['opportunity_groups']} of 4 agent groups see an opportunity")
+    need = combined.get("opportunity_required", required(4))
+    if combined["opportunity_groups"] < need:
+        blocks.append(f"only {combined['opportunity_groups']} agent groups see an opportunity, {need} needed")
     if veto:
         blocks.append(f"risk veto: {veto['reason']}")
     if hard.get("block_buy"):
@@ -200,7 +220,7 @@ def main(argv=None):
     out = {"mode": "SHADOW", "decision": decision, "combined": combined, "hard_rules": hard,
            "position": position, "drawdown_since_entry_pct": dd, "manager": manager,
            "thresholds": {"buy": BUY_THRESHOLD, "sell": SELL_THRESHOLD,
-                          "min_opportunity_groups": MIN_OPPORTUNITY_GROUPS,
+                          "required_share_of_groups": REQUIRED_SHARE, "active_groups": ACTIVE_GROUPS,
                           "min_expected_move_pct": MIN_EXPECTED_MOVE_PCT}}
     print(json.dumps(out, indent=2))
     return 0
