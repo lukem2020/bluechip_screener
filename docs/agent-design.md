@@ -123,6 +123,11 @@ Decision, proposed starting values (to be frozen before shadow mode starts, not 
 
 The gap between +35 and -35 is the buffer against flip-flopping; each flip costs 2%.
 
+**Pullback gate (added 2026-12-22):** an agent BUY also needs the basket in the same pullback zone the rule-based
+screen requires: close within 1 ATR of EMA20 and RSI14 between 40 and 55. A high bundle score shows strong
+agreement, not where the move is, so this stops the agents from buying into a stretched, late-stage rally.
+If those numbers are missing, no agent BUY. SELL and hold are not affected.
+
 ## 8. Risk layer
 
 - **Risk agent veto**: blocks a BUY or forces a SELL, with stated evidence.

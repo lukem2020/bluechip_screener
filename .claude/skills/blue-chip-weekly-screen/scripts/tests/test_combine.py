@@ -119,11 +119,15 @@ def test_opportunity_count_needs_both_company_beliefs():
 
 # ---------- decision ----------
 
-def decide(score=50, opp=4, veto=None, invested=False, expected=5.0, hard=None, status="OK", opp_required=3):
+PULLBACK = {"close": 100.5, "ema20": 100.0, "atr": 2.0, "rsi": 50.0}      # inside the pullback zone
+
+
+def decide(score=50, opp=4, veto=None, invested=False, expected=5.0, hard=None, status="OK", opp_required=3,
+           basket=PULLBACK):
     combined = {"status": status, "bundle_score": score, "opportunity_groups": opp, "veto": veto,
                 "opportunity_required": opp_required}
     return combine.decide(combined, hard or {"force": None, "block_buy": False, "reasons": []},
-                          invested=invested, expected_move_pct=expected)
+                          invested=invested, expected_move_pct=expected, basket=basket)
 
 
 def test_buy_when_every_condition_holds():
@@ -184,3 +188,29 @@ def test_two_agent_team_without_risk_report_gives_no_verdict():
 def test_buy_with_two_groups_requires_both_to_see_opportunity():
     assert decide(score=50, opp=2, opp_required=2)["verdict"] == "BUY"
     assert decide(score=50, opp=1, opp_required=2)["verdict"] == "WAIT"
+
+
+# ---------- pullback gate (no agent BUY into a stretched basket) ----------
+
+@pytest.mark.parametrize("basket, why", [
+    ({"close": 102.5, "ema20": 100.0, "atr": 2.0, "rsi": 50.0}, "ATR"),     # 1.25 ATR above EMA20
+    ({"close": 100.5, "ema20": 100.0, "atr": 2.0, "rsi": 62.0}, "RSI"),     # RSI above 55
+    ({"close": 100.5, "ema20": 100.0, "atr": 2.0, "rsi": 38.0}, "RSI"),     # RSI below 40
+    (None, "pullback"),                                                      # numbers missing
+    ({"close": 100.5, "ema20": 100.0, "atr": None, "rsi": 50.0}, "pullback"),
+])
+def test_buy_blocked_when_basket_is_not_in_a_pullback(basket, why):
+    out = decide(score=90, opp=4, expected=8.0, basket=basket)
+    assert out["verdict"] == "WAIT"
+    assert any(why in r for r in out["reasons"])
+
+
+def test_pullback_gate_edges_match_the_rule_based_screen():
+    assert decide(basket={"close": 102.0, "ema20": 100.0, "atr": 2.0, "rsi": 40.0})["verdict"] == "BUY"
+    assert decide(basket={"close": 98.0, "ema20": 100.0, "atr": 2.0, "rsi": 55.0})["verdict"] == "BUY"
+
+
+def test_pullback_gate_does_not_affect_sell_or_hold():
+    stretched = {"close": 110.0, "ema20": 100.0, "atr": 2.0, "rsi": 80.0}
+    assert decide(score=-50, invested=True, basket=stretched)["verdict"] == "SELL"
+    assert decide(score=20, invested=True, basket=stretched)["verdict"] == "WAIT"
