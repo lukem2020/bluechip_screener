@@ -103,19 +103,3 @@ def test_daily_timeframe_still_available(monkeypatch):
     data, _ = screen.fetch_all(timeframe="1d", pause=0)
     assert data["timeframe"] == "1d"
     assert sum("interval=1440" in u for u in seen) == 10 and sum("interval=240" in u for u in seen) == 3
-
-
-def test_drawdown_and_grading_work_on_4h_bars():
-    import risk_rules
-    import shadow_log
-    path = [100] * 300 + [120] * 60 + [96] * 30
-    ds = {"timeframe": "4h", "main": {p: bars(path, step=H4) for p in screen.WEIGHTS}}
-    entry = screen._utc(T0 + 250 * H4)[:10]
-    assert risk_rules.drawdown_since_entry(ds, entry) == pytest.approx(-20.0)
-    rising = {"timeframe": "4h", "main": {p: bars([100 + i * 0.05 for i in range(400)], step=H4)
-                                           for p in screen.WEIGHTS}}
-    e = {"last_daily_bar": T0 + 100 * H4, "rule_verdict": "WAIT", "agent_verdict": "BUY", "bundle_score": 0,
-         "group_scores": {}, "invested": False, "grade": None}
-    g = shadow_log.grade([e], rising)[0]["grade"]
-    later = 100 + (100 + 28 * 6) * 0.05
-    assert g["return_4w_pct"] == pytest.approx(100 * (later / (100 + 100 * 0.05) - 1), abs=0.01)

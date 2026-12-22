@@ -98,7 +98,7 @@ def is_tokenized(pair):
 
 
 def fetch_ohlc(pair, interval):
-    """Closed bars [t, o, h, l, c] for one pair; the still-forming last bar is dropped."""
+    """Closed bars [t, o, h, l, c, volume] for one pair; the still-forming last bar is dropped."""
     url = KRAKEN.format(pair=pair, interval=interval)
     if is_tokenized(pair):
         url += "&asset_class=tokenized_asset"
@@ -110,7 +110,7 @@ def fetch_ohlc(pair, interval):
     if not keys:
         raise DataError(f"{pair}: no bars returned")
     try:
-        rows = [[int(r[0])] + [float(x) for x in r[1:5]] for r in payload["result"][keys[0]][:-1]]
+        rows = [[int(r[0])] + [float(x) for x in r[1:5]] + [float(r[6])] for r in payload["result"][keys[0]][:-1]]
     except (IndexError, TypeError, ValueError) as exc:
         raise DataError(f"{pair}: unreadable bars ({exc})") from exc
     for r in rows:
