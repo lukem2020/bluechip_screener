@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Shadow log for the per-stock screen.
+"""Shadow log for the per-stock kd.
 
 Each Friday, for every asset, the rule signal (TradingView-style ratings, the one acted on) and the agent
 verdict (Technical agent x Judge, SHADOW) are recorded with the run's last bar. Four weeks later each asset is
@@ -19,12 +19,12 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import screen  # noqa: E402
+import kraken_data as kd  # noqa: E402
 
 HORIZON_DAYS = 28
 ROUND_TRIP_PCT = 2.0          # Luno 1% each way (assumed for single xStocks too)
 REQUIRED = ("last_bar", "assets")
-PAIR_OF = {v: k for k, v in screen.NAMES.items()}
+PAIR_OF = {v: k for k, v in kd.NAMES.items()}
 
 
 def classify(verdict, ret_pct):
@@ -58,14 +58,14 @@ def write(log_path, entries):
 
 def grade(entries, dataset):
     """Grade per-stock entries that are at least 4 weeks old in the data; leave everything else as it is."""
-    bars = screen.main_bars(dataset)
+    bars = kd.main_bars(dataset)
     close = {pair: {r[0]: r[4] for r in rows} for pair, rows in bars.items()}
     out = []
     for e in entries:
         if "assets" not in e or e.get("grade") is not None:
             out.append(e)
             continue
-        base, later = e["last_bar"], e["last_bar"] + HORIZON_DAYS * screen.DAY
+        base, later = e["last_bar"], e["last_bar"] + HORIZON_DAYS * kd.DAY
         g = {}
         for name, v in e["assets"].items():
             c = close.get(PAIR_OF.get(name), {})

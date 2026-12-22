@@ -6,9 +6,8 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import screen  # noqa: E402
 import shadow_log  # noqa: E402
-from test_screen import bars  # noqa: E402
+from helpers import bars  # noqa: E402
 
 H4 = 4 * 3600
 T0 = 1_750_000_000 - (1_750_000_000 % H4)

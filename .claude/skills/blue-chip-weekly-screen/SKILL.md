@@ -26,7 +26,8 @@ week. The assets are judged and traded individually, not as one basket.
   barely move. If run after Saturday 02:00, say nothing can be acted on until Sunday 02:00 and prices may gap.
 - Timeframe: 4h bars for every asset (daily available with `--timeframe 1d` for comparison). The decision is
   made once a week, on Friday; do not act on intra-week changes.
-- The old basket verdict (`screen.py`) is no longer used for decisions; `screen.py` remains the data layer.
+- Code: `kraken_data.py` (fetch and checks), `ratings.py` (TradingView-style ratings), `stocks.py` (per-stock
+  screen), `combine.py` (agent scoring), `shadow_log.py` (grading), `backtest.py`, `canary.py`.
 
 ## Data source: Kraken public API (free, no key)
 - Verified 2026-12-21. Stocks and ANTX need the tokenized asset class parameter; crypto must not have it.
@@ -83,7 +84,7 @@ Thursday; if it failed, say so). Tests: `python3 -m pytest .claude/skills/blue-c
 
 Active: the Technical agent and the Judge. Their verdicts are SHADOW only: report them beside the rule signals,
 never instead of them, and never tell the user to act on them. If a step fails, say what failed and still
-deliver the rule signals. Other agents are switched off (`.claude/agents-disabled/`); do not launch them.
+deliver the rule signals. Launch no other agents.
 
 1. Memory: `git fetch origin claude/shadow-log` then `git show FETCH_HEAD:log/shadow_log.jsonl > .run/shadow_log.jsonl`
    (an empty file if missing); recent entries:

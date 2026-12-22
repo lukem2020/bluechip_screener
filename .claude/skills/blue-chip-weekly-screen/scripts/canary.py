@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Weekly Kraken response-contract canary for the Blue Chip+ screen.
+"""Weekly Kraken response-contract canary for the Blue Chip+ kd.
 
-Calls Kraken's public API live and checks the contract screen.py depends on, so a
+Calls Kraken's public API live and checks the contract kraken_data.py depends on, so a
 silent provider change (renamed or delisted pair, changed row layout, bad prices,
 stale data) fails loudly before the Friday screen runs:
 
@@ -9,7 +9,7 @@ stale data) fails loudly before the Friday screen runs:
     asset_class=tokenized_asset, crypto without it)
   - each row has 8 fields: [int time, "open", "high", "low", "close", "vwap",
     "volume", int count] with numeric strings
-  - closed bars pass screen.validate_rows (finite, positive, consistent OHLC,
+  - closed bars pass kraken_data.validate_rows (finite, positive, consistent OHLC,
     increasing time)
   - the latest closed bar is current, and there is enough history (on the screen's
     default timeframe, 4h)
@@ -26,9 +26,9 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import screen  # noqa: E402
+import kraken_data as kd  # noqa: E402
 
-DAY, H4 = screen.DAY, screen.H4
+DAY, H4 = kd.DAY, kd.H4
 PAIRS_URL = "https://api.kraken.com/0/public/AssetPairs"
 MIN_BARS = 60                # every pair on the screen's timeframe (EMA50 needs at least this)
 STALE_4H_SECONDS = 12 * 3600
@@ -51,8 +51,8 @@ def _is_num_str(x):
 
 def check_ohlc(pair, interval, now, min_bars):
     """Return a list of contract failures for one pair and interval."""
-    url = screen.KRAKEN.format(pair=pair, interval=interval)
-    if screen.is_tokenized(pair):
+    url = kd.KRAKEN.format(pair=pair, interval=interval)
+    if kd.is_tokenized(pair):
         url += "&asset_class=tokenized_asset"
     label = f"{pair} {'daily' if interval == 1440 else '4h'}"
     try:
@@ -74,8 +74,8 @@ def check_ohlc(pair, interval, now, min_bars):
             return [f"{label}: unexpected field types in row {r!r}"]
     closed = [[r[0]] + [float(x) for x in r[1:5]] for r in rows[:-1]]
     try:
-        screen.validate_rows(pair, closed)
-    except screen.DataError as exc:
+        kd.validate_rows(pair, closed)
+    except kd.DataError as exc:
         return [f"{label}: invalid bars ({exc})"]
     fails = []
     if len(closed) < min_bars:
@@ -84,16 +84,16 @@ def check_ohlc(pair, interval, now, min_bars):
     if interval == 1440:
         newest_closed = (int(now) // DAY) * DAY - DAY
         if last_open < newest_closed - DAY:
-            fails.append(f"{label}: stale, last closed bar opened {screen._utc(last_open)}")
+            fails.append(f"{label}: stale, last closed bar opened {kd.utc(last_open)}")
     elif last_open + H4 < now - STALE_4H_SECONDS:
-        fails.append(f"{label}: stale, last closed bar opened {screen._utc(last_open)}")
+        fails.append(f"{label}: stale, last closed bar opened {kd.utc(last_open)}")
     return fails
 
 
 def check_listings():
     """Every pair must still be listed and online."""
-    tokenized = [p for p in list(screen.WEIGHTS) + [screen.ANTX] if screen.is_tokenized(p)]
-    crypto = [p for p in screen.WEIGHTS if not screen.is_tokenized(p)]
+    tokenized = [p for p in kd.PAIRS if kd.is_tokenized(p)]
+    crypto = [p for p in kd.PAIRS if not kd.is_tokenized(p)]
     fails = []
     for query, pairs in (("?aclass_base=tokenized_asset", tokenized), ("", crypto)):
         try:
@@ -116,8 +116,8 @@ def check_listings():
 def run(now=None, pause=1.0):
     now = time.time() if now is None else now
     fails = check_listings()
-    interval = screen.INTERVAL_MINUTES[screen.DEFAULT_TIMEFRAME]
-    jobs = [(p, interval, MIN_BARS) for p in list(screen.WEIGHTS) + [screen.ANTX]]
+    interval = kd.INTERVAL_MINUTES[kd.DEFAULT_TIMEFRAME]
+    jobs = [(p, interval, MIN_BARS) for p in kd.PAIRS]
     for pair, interval, min_bars in jobs:
         fails += check_ohlc(pair, interval, now, min_bars)
         if pause:
@@ -133,8 +133,8 @@ def main(argv=None):
             print(f"  - {f}", file=sys.stderr)
         print("The Friday screen may give wrong or no results until this is fixed.", file=sys.stderr)
         return 1
-    print(f"Kraken contract OK: {len(screen.WEIGHTS) + 1} pairs checked on {screen.DEFAULT_TIMEFRAME} bars "
-          f"at {screen._utc(time.time())}")
+    print(f"Kraken contract OK: {len(kd.PAIRS)} pairs checked on {kd.DEFAULT_TIMEFRAME} bars "
+          f"at {kd.utc(time.time())}")
     return 0
 
 

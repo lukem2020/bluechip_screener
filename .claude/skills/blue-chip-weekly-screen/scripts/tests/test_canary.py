@@ -6,8 +6,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import canary  # noqa: E402
-import screen  # noqa: E402
-from test_screen import FakeResp  # noqa: E402
+import kraken_data as kd  # noqa: E402
+from helpers import FakeResp  # noqa: E402
 
 NOW = 1_800_000_000
 DAY, H4 = 86400, 4 * 3600
@@ -28,9 +28,8 @@ def fresh_4h(n=200):
 
 
 def listing(status="online"):
-    tok = {p: {"wsname": p, "status": status} for p in screen.WEIGHTS if screen.is_tokenized(p)}
-    tok[screen.ANTX] = {"wsname": screen.ANTX, "status": status}
-    crypto = {p: {"wsname": p, "status": status} for p in screen.WEIGHTS if not screen.is_tokenized(p)}
+    tok = {p: {"wsname": p, "status": status} for p in kd.PAIRS if kd.is_tokenized(p)}
+    crypto = {p: {"wsname": p, "status": status} for p in kd.PAIRS if not kd.is_tokenized(p)}
     return tok, crypto
 
 
