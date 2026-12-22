@@ -131,6 +131,11 @@ Otherwise WAIT. If the trend is up but price is extended (RSI above 65 or far ab
 3. Why: 3 to 5 bullets with the actual numbers (basket vs EMA20/EMA50, RSI, breadth x/9, macro events)
 4. Levels: entry zone (basket and key assets BTC, NVDA), invalidation level, take-profit trigger
 5. Most overextended and most pulled-back asset
+5b. Per-asset verdicts: a table of the 9 bundle assets with each one's own verdict from `assets[pair].verdict`
+   (BUY pullback in uptrend, HOLD uptrend not in a pullback, SELL take-profit or trend-break, WAIT mixed trend),
+   close and RSI. Say these are for individual xStocks bought outside the bundle; the bundle is still traded whole.
+5c. Bundle vote (comparison only): `bundle_vote` verdict, uptrend share, BUY-setup share and SELL share. The basket
+   verdict above remains the bundle verdict; the vote is shown so the two can be compared over time.
 6. ANTX verdict with entry zone, stop, take-profit
 7. Alert levels: say whether the existing ANTX levels still make sense and suggest single-asset price levels to set (the user sets alerts in their own app)
 8. SHADOW agent team: verdict, bundle score, the group scores (technical, risk), the reasons, dropped agents and the judge scores. Label it clearly as shadow mode, not for acting on.
