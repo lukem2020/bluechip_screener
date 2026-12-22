@@ -45,6 +45,25 @@ BUY_THRESHOLD = 35
 SELL_THRESHOLD = -35
 REQUIRED_SHARE = 0.75           # 3 of 4 groups; with 2 active groups this means both
 MIN_EXPECTED_MOVE_PCT = 4.0      # 2x the 2% Luno round trip
+# Pullback gate: the same condition the rule-based screen needs for a BUY, so the agents cannot buy into a
+# stretched, late-stage basket.
+PULLBACK_MAX_ATR = 1.0           # basket close within 1 ATR of its EMA20
+PULLBACK_RSI = (40, 55)          # basket RSI14 band
+
+
+def pullback_blocks(basket):
+    """Reasons the basket is not in a pullback zone (empty list = gate passed)."""
+    need = ("close", "ema20", "atr", "rsi")
+    if not basket or any(not isinstance(basket.get(k), (int, float)) for k in need):
+        return ["pullback not checked: basket close, EMA20, ATR or RSI missing"]
+    out = []
+    dist = (basket["close"] - basket["ema20"]) / basket["atr"] if basket["atr"] else float("inf")
+    if abs(dist) > PULLBACK_MAX_ATR:
+        out.append(f"basket {dist:+.2f} ATR from EMA20, outside the {PULLBACK_MAX_ATR} ATR pullback zone")
+    lo, hi = PULLBACK_RSI
+    if not lo <= basket["rsi"] <= hi:
+        out.append(f"basket RSI {basket['rsi']:.1f} outside the {lo}-{hi} pullback band")
+    return out
 
 
 def required(n_groups):
@@ -156,7 +175,7 @@ def combine(reports, judge_scores, weights=None, groups=None):
             "judge_scores": {a: used[a][1] for a in used}}
 
 
-def decide(combined, hard, invested, expected_move_pct):
+def decide(combined, hard, invested, expected_move_pct, basket=None):
     """Turn the combined score into BUY / WAIT / SELL / NO_VERDICT with reasons (design sections 7-8)."""
     reasons = list(hard.get("reasons", []))
     if combined["status"] != "OK":
@@ -180,6 +199,7 @@ def decide(combined, hard, invested, expected_move_pct):
         blocks.append(f"risk veto: {veto['reason']}")
     if hard.get("block_buy"):
         blocks.append("major event within 48 hours")
+    blocks += pullback_blocks(basket)
     if expected_move_pct is None or expected_move_pct < MIN_EXPECTED_MOVE_PCT:
         blocks.append(f"expected 4-week move {expected_move_pct}% below {MIN_EXPECTED_MOVE_PCT}%")
     if blocks:
@@ -216,12 +236,13 @@ def main(argv=None):
     dd = risk_rules.drawdown_since_entry(data, position["entry_date"]) if position["invested"] else None
     hard = risk_rules.hard_rules(scr["data_quality"]["status"], position["invested"], dd,
                                  bool(manager.get("event_within_48h")))
-    decision = decide(combined, hard, position["invested"], manager.get("expected_move_pct"))
+    decision = decide(combined, hard, position["invested"], manager.get("expected_move_pct"), scr.get("basket"))
     out = {"mode": "SHADOW", "decision": decision, "combined": combined, "hard_rules": hard,
            "position": position, "drawdown_since_entry_pct": dd, "manager": manager,
            "thresholds": {"buy": BUY_THRESHOLD, "sell": SELL_THRESHOLD,
                           "required_share_of_groups": REQUIRED_SHARE, "active_groups": ACTIVE_GROUPS,
-                          "min_expected_move_pct": MIN_EXPECTED_MOVE_PCT}}
+                          "min_expected_move_pct": MIN_EXPECTED_MOVE_PCT,
+                          "pullback_max_atr": PULLBACK_MAX_ATR, "pullback_rsi": list(PULLBACK_RSI)}}
     print(json.dumps(out, indent=2))
     return 0
 
