@@ -139,7 +139,7 @@ def test_fetch_uses_asset_class_for_stocks_only_and_drops_forming_bar(monkeypatc
     monkeypatch.setattr(screen.urllib.request, "urlopen", fake_urlopen)
     got = screen.fetch_ohlc("NVDAxUSD", 1440)
     assert "asset_class=tokenized_asset" in seen[0][0] and seen[0][1] == 20
-    assert got == [[T0, 1.0, 2.0, 0.5, 1.5]]
+    assert got == [[T0, 1.0, 2.0, 0.5, 1.5, 10.0]]
     screen.fetch_ohlc("XXBTZUSD", 240)
     assert "asset_class" not in seen[1][0] and "interval=240" in seen[1][0]
 
