@@ -57,7 +57,7 @@ def test_grade_after_four_weeks_only():
 def test_weights_unchanged_until_enough_evidence():
     entries = [{"grade": {"groups": {"technical": "hit"}}} for _ in range(19)]
     w = shadow_log.suggest_weights(entries)
-    assert w["weights"] == pytest.approx(shadow_log.combine.GROUP_WEIGHTS)
+    assert w["weights"] == pytest.approx({"technical": 0.5, "risk": 0.5})
 
 
 def test_weights_move_within_caps_after_evidence():
@@ -68,7 +68,7 @@ def test_weights_move_within_caps_after_evidence():
             "macro": "miss",                                     # always wrong
             "company": "hit" if i % 2 else "miss",               # coin flip
             "risk": "hit" if i % 3 else "miss"}}})
-    w = shadow_log.suggest_weights(entries)["weights"]
+    w = shadow_log.suggest_weights(entries, base=shadow_log.combine.group_weights(list(shadow_log.combine.GROUPS)))["weights"]
     assert sum(w.values()) == pytest.approx(1.0)
     assert w["technical"] > w["risk"] > w["macro"]
     assert w["technical"] / w["macro"] == pytest.approx(2.0 / 0.25)   # cap / floor

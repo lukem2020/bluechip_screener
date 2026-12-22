@@ -73,20 +73,21 @@ Work in `.run/` (git-ignored) at the repository root:
 2. Memory: `git fetch origin claude/shadow-log` then `git show FETCH_HEAD:log/shadow_log.jsonl > .run/shadow_log.jsonl`
    (an empty file if the log does not exist yet). Give agents only the last 4 entries:
    `python3 -I .claude/skills/blue-chip-weekly-screen/scripts/shadow_log.py recent --log .run/shadow_log.jsonl --n 4`.
-3. In ONE message, launch four agents in parallel with the Agent tool, each brief giving the run time (UTC),
-   the path `.run/screen.json`, and the recent log entries:
-   - `bluechip-technical`
-   - `bluechip-macro`
-   - `bluechip-company` with belief **cautious** (agent id `company_cautious`)
-   - `bluechip-company` with belief **opportunistic** (agent id `company_opportunistic`)
-   Save each returned JSON object exactly as returned to `.run/reports/<agent id>.json`.
-4. Then launch `bluechip-risk` with `.run/screen.json` and the four report paths. Save to `.run/reports/risk.json`.
-5. Then launch `bluechip-judge` with the five report paths. Save its JSON to `.run/judge.json`.
-6. Write `.run/manager.json`:
-   `{"event_within_48h": <macro report's event_within_48h, true if unsure>, "expected_move_pct": <number>, "notes": "<basis>"}`.
+3. Event calendar: use the macro-event search already done for the rule-based screen (CPI, FOMC, jobs report,
+   and big-tech earnings in the next 7 days, with dates and sources). Write that list down; the risk agent
+   and `manager.json` both use it.
+4. Launch `bluechip-technical` with the run time (UTC), the path `.run/screen.json` and the recent log
+   entries. Save its returned JSON exactly as returned to `.run/reports/technical.json`.
+5. Then launch `bluechip-risk` with `.run/screen.json`, `.run/reports/technical.json`, the event list from
+   step 3 and the recent log entries. Save to `.run/reports/risk.json`.
+6. Then launch `bluechip-judge` with the two report paths. Save its JSON to `.run/judge.json`.
+   Write `.run/manager.json`:
+   `{"event_within_48h": <true if CPI, an FOMC decision or the jobs report is within 48 hours; true if unsure>, "expected_move_pct": <number>, "notes": "<basis>"}`.
    `expected_move_pct` is your estimate of the bundle's likely 4-week move in the direction of the agents'
    bundle view, with its basis stated in `notes` (for example the basket's ATR and its distance to EMA50).
    When in doubt, use a lower number.
+   Active team: technical and risk only (50% each), plus the judge. Macro and company agents are switched off
+   (`.claude/agents-disabled/`); do not launch them.
 7. Combine (code, not judgement):
    `python3 -I .claude/skills/blue-chip-weekly-screen/scripts/combine.py --reports .run/reports --judge .run/judge.json --screen .run/screen.json --data .run/data.json --position state/position.json --manager .run/manager.json > .run/decision.json`
    Report its verdict, bundle score, group scores, reasons and any dropped agents exactly as given.
@@ -132,7 +133,7 @@ Otherwise WAIT. If the trend is up but price is extended (RSI above 65 or far ab
 5. Most overextended and most pulled-back asset
 6. ANTX verdict with entry zone, stop, take-profit
 7. Alert levels: say whether the existing ANTX levels still make sense and suggest single-asset price levels to set (the user sets alerts in their own app)
-8. SHADOW agent team: verdict, bundle score, the four group scores, the reasons, dropped agents and the judge scores. Label it clearly as shadow mode, not for acting on.
+8. SHADOW agent team: verdict, bundle score, the group scores (technical, risk), the reasons, dropped agents and the judge scores. Label it clearly as shadow mode, not for acting on.
 9. Act-by deadline: Saturday 02:00 SA time (next window opens Sunday 02:00). Next check: next Friday date, and the next quarter-end rebalance date
 10. One line: not financial advice
 
