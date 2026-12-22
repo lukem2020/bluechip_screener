@@ -5,9 +5,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import screen  # noqa: E402
 import stocks  # noqa: E402
-from test_timeframe import H4, four_hour_dataset  # noqa: E402
+from helpers import H4, four_hour_dataset  # noqa: E402
 
 
 def test_every_asset_gets_its_own_rating_and_signal():

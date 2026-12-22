@@ -9,8 +9,10 @@ Status: **approved with the defaults below and built (2026-12-21); running in SH
 > otherwise NEUTRAL (`scripts/stocks.py`). The agent team is the **Technical agent and the Judge** only; their
 > per-asset verdict (score = direction x confidence x judge / 100, BUY >= +35 with an opportunity, SELL <= -35)
 > runs in SHADOW mode beside the rule signal (`scripts/combine.py`). The Risk agent and the hard risk rules are
-> removed (agent file kept in `.claude/agents-disabled/`). The shadow log grades each asset after 4 weeks.
-> Sections 3 to 9 below describe the earlier bundle design and are kept for the record.
+> removed. The shadow log grades each asset after 4 weeks.
+> **Cleanup 2026-12-22:** the bundle code (basket index, basket and vote rules, risk rules, position file) and the
+> switched-off Macro, Company and Risk agents were deleted; git history keeps them. `screen.py` became
+> `kraken_data.py`, the data layer only. Sections 3 to 9 below describe the earlier bundle design, for the record.
 
 ## 1. Goal and constraints
 

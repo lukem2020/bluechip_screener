@@ -27,40 +27,40 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ratings  # noqa: E402
-import screen  # noqa: E402
+import kraken_data as kd  # noqa: E402
 
-ASSETS = list(screen.WEIGHTS) + [screen.ANTX]
+ASSETS = list(kd.PAIRS)
 MIN_BARS = 60
 SIGNAL_RULE = "BUY on Buy or Strong buy, SELL on Sell or Strong sell, otherwise NEUTRAL (Summary rating)"
 
 
 def _fingerprint():
     h = hashlib.sha256()
-    for name in ("stocks.py", "ratings.py", "screen.py"):
+    for name in ("stocks.py", "ratings.py", "kraken_data.py"):
         h.update((Path(__file__).resolve().parent / name).read_bytes())
     return h.hexdigest()
 
 
 def build_report(dataset, as_of=None, now=None):
-    timeframe = screen.dataset_timeframe(dataset)
-    step = screen.TIMEFRAMES[timeframe]
-    bars = screen.main_bars(dataset)
+    timeframe = kd.dataset_timeframe(dataset)
+    step = kd.TIMEFRAMES[timeframe]
+    bars = kd.main_bars(dataset)
     assets, unavailable, last_bar = {}, [], None
     for pair in ASSETS:
-        name = screen.NAMES[pair]
+        name = kd.NAMES[pair]
         rows = [r for r in bars.get(pair, []) if as_of is None or r[0] <= as_of]
         reason = None
         if not rows:
             reason = "missing: no data"
         else:
             try:
-                screen.validate_rows(pair, rows)
-            except screen.DataError as exc:
+                kd.validate_rows(pair, rows)
+            except kd.DataError as exc:
                 reason = f"invalid data: {exc}"
         if reason is None and now is not None:
             newest_closed = (int(now) // step) * step - step
-            if rows[-1][0] < newest_closed - screen.STALE_SLACK[timeframe]:
-                reason = f"stale: last bar {screen._utc(rows[-1][0])}"
+            if rows[-1][0] < newest_closed - kd.STALE_SLACK[timeframe]:
+                reason = f"stale: last bar {kd.utc(rows[-1][0])}"
         if reason is None and len(rows) < MIN_BARS:
             reason = f"only {len(rows)} bars, need {MIN_BARS}"
         if reason:
@@ -70,7 +70,7 @@ def build_report(dataset, as_of=None, now=None):
         r = ratings.rate(rows)
         last_bar = max(last_bar or 0, rows[-1][0])
         assets[name] = {
-            "pair": pair, "signal": r["signal"], "price": r["price"], "last_bar_utc": screen._utc(rows[-1][0]),
+            "pair": pair, "signal": r["signal"], "price": r["price"], "last_bar_utc": kd.utc(rows[-1][0]),
             "summary": r["summary"],
             "oscillators": {k: r["oscillators"][k] for k in ("label", "value", "counts", "indicators")},
             "moving_averages": {k: r["moving_averages"][k] for k in ("label", "value", "counts", "indicators")},
@@ -80,7 +80,7 @@ def build_report(dataset, as_of=None, now=None):
     return {
         "data_source": "Kraken public API (free, no key)",
         "timeframe": timeframe,
-        "last_bar_utc": screen._utc(last_bar),
+        "last_bar_utc": kd.utc(last_bar),
         "signal_rule": SIGNAL_RULE,
         "data_quality": {"status": status, "unavailable": unavailable},
         "assets": assets,
@@ -92,7 +92,7 @@ def main(argv=None):
     ap.add_argument("--input-json", help="Use a saved dataset instead of fetching from Kraken")
     ap.add_argument("--save-data", help="Write the fetched raw bars to this file")
     ap.add_argument("--as-of", help="Use only bars up to this date, YYYY-MM-DD (UTC)")
-    ap.add_argument("--timeframe", choices=sorted(screen.TIMEFRAMES), default=screen.DEFAULT_TIMEFRAME)
+    ap.add_argument("--timeframe", choices=sorted(kd.TIMEFRAMES), default=kd.DEFAULT_TIMEFRAME)
     ap.add_argument("--output", help="Write the report here as well as to stdout")
     args = ap.parse_args(argv)
     fetch_errors = []
@@ -100,13 +100,13 @@ def main(argv=None):
         if args.input_json:
             dataset = json.loads(Path(args.input_json).read_text(encoding="utf-8"))
         else:
-            dataset, fetch_errors = screen.fetch_all(timeframe=args.timeframe)
+            dataset, fetch_errors = kd.fetch_all(timeframe=args.timeframe)
             if args.save_data:
                 Path(args.save_data).write_text(json.dumps(dataset), encoding="utf-8")
     except (OSError, ValueError) as exc:
         print(f"ERROR: could not load data: {exc}", file=sys.stderr)
         return 1
-    if not screen.main_bars(dataset):
+    if not kd.main_bars(dataset):
         print("ERROR: no bars. If api.kraken.com is blocked by the network policy, say so; do not try other "
               "hosts. Details: " + "; ".join(fetch_errors), file=sys.stderr)
         return 1
