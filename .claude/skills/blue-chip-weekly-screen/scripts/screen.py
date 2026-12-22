@@ -248,6 +248,58 @@ def basket_verdict(s):
     return out
 
 
+def asset_verdict(s):
+    """One asset's own verdict, on the same rules as the basket. Keys: close, ema20, ema50, rsi, atr.
+
+    BUY   pullback in an uptrend: close and EMA20 above EMA50, within 1 ATR of EMA20, RSI 40-55
+    HOLD  uptrend, not in a pullback (for example extended)
+    SELL  take-profit (RSI above 75 or more than 2 ATR above EMA20) or trend-break (close and EMA20 below EMA50)
+    WAIT  mixed trend (close and EMA20 on different sides of EMA50)
+    """
+    if any(s.get(k) is None for k in ("close", "ema20", "ema50", "rsi", "atr")):
+        return {"verdict": "INSUFFICIENT_DATA", "reason": "not enough bars"}
+    if s["rsi"] > 75 or s["close"] > s["ema20"] + 2 * s["atr"]:
+        return {"verdict": "SELL", "reason": "take-profit"}
+    if s["close"] < s["ema50"] and s["ema20"] < s["ema50"]:
+        return {"verdict": "SELL", "reason": "trend-break"}
+    uptrend = s["close"] > s["ema50"] and s["ema20"] > s["ema50"]
+    if uptrend and abs(s["close"] - s["ema20"]) <= s["atr"] and 40 <= s["rsi"] <= 55:
+        return {"verdict": "BUY", "reason": "pullback in uptrend"}
+    if uptrend:
+        return {"verdict": "HOLD", "reason": "uptrend, not in a pullback"}
+    return {"verdict": "WAIT", "reason": "mixed trend"}
+
+
+# Bundle vote: a second bundle verdict built from the per-asset verdicts, for comparison with the basket rule.
+# These thresholds are provisional and must be tested before the vote could replace the basket verdict.
+VOTE_UPTREND_MIN = 0.60       # share of the bundle in an uptrend (BUY or HOLD)
+VOTE_SETUP_MIN = 0.30         # share of the bundle in a BUY setup
+VOTE_SELL_MIN = 0.50          # share of the bundle with a SELL signal
+
+
+def bundle_vote(asset_verdicts):
+    """Weighted vote of per-asset verdicts ({pair: {"verdict": ...}}) using the bundle weights."""
+    counted = {p: v["verdict"] for p, v in asset_verdicts.items()
+               if p in WEIGHTS and v["verdict"] in ("BUY", "HOLD", "SELL", "WAIT")}
+    total = sum(WEIGHTS[p] for p in counted)
+    out = {"role": "comparison only; the basket verdict is the bundle verdict", "weight_counted": round(total, 4),
+           "macro_check_required": False}
+    if total < MIN_BASKET_WEIGHT:
+        out.update(verdict="NO_VERDICT", reason=f"only {total:.0%} of the bundle has a verdict")
+        return out
+    share = lambda kinds: sum(WEIGHTS[p] for p, v in counted.items() if v in kinds) / total  # noqa: E731
+    up, setup, sell = share(("BUY", "HOLD")), share(("BUY",)), share(("SELL",))
+    out.update(uptrend_share=round(up, 4), setup_share=round(setup, 4), sell_share=round(sell, 4))
+    if sell >= VOTE_SELL_MIN:
+        out.update(verdict="SELL", reason=f"{sell:.0%} of the bundle signals SELL")
+    elif up >= VOTE_UPTREND_MIN and setup >= VOTE_SETUP_MIN:
+        out.update(verdict="BUY", reason=f"{up:.0%} in uptrend, {setup:.0%} in a BUY setup",
+                   macro_check_required=True)
+    else:
+        out.update(verdict="WAIT", reason=f"{up:.0%} in uptrend, {setup:.0%} in a BUY setup, {sell:.0%} SELL")
+    return out
+
+
 def antx_verdict(s):
     """ANTX 4h rules. Keys: close, prev_close, ema10, ema50, rsi, high60.
 
@@ -337,13 +389,16 @@ def evaluate(dataset, as_of=None, now=None):
     assets = {}
     for p, rows in daily.items():
         closes = [r[4] for r in rows]
-        e20, e50, rs = ema(closes, 20)[-1], ema(closes, 50)[-1], rsi(closes)[-1]
+        e20, e50, rs, at = ema(closes, 20)[-1], ema(closes, 50)[-1], rsi(closes)[-1], atr(rows)[-1]
+        enough = len(rows) >= MIN_BASKET_BARS
         assets[p] = {
             "name": NAMES.get(p, p), "bars": len(rows), "close": _r(closes[-1]),
             "ema20": _r(e20), "ema50": _r(e50),
             "dist_ema20_pct": _r(100 * (closes[-1] / e20 - 1)),
             "above_ema50": closes[-1] > e50 if len(rows) >= 50 else None,
-            "rsi": _r(rs, 1),
+            "rsi": _r(rs, 1), "atr": _r(at),
+            "verdict": asset_verdict({"close": closes[-1], "ema20": e20, "ema50": e50,
+                                      "rsi": rs if enough else None, "atr": at if enough else None}),
         }
 
     counted = [p for p in WEIGHTS if p in assets and assets[p]["bars"] >= 50]
@@ -402,6 +457,7 @@ def evaluate(dataset, as_of=None, now=None):
         "last_4h_bar_utc": _utc(last_4h),
         "basket": basket,
         "breadth": breadth,
+        "bundle_vote": bundle_vote({p: assets[p]["verdict"] for p in WEIGHTS if p in assets}),
         "most_extended": NAMES[ranked[-1]] if ranked else None,
         "most_pulled_back": NAMES[ranked[0]] if ranked else None,
         "assets": assets,

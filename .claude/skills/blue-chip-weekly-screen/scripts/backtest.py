@@ -30,7 +30,10 @@ def weekday(ts):
 RUN_UTC_SECONDS = 21 * 3600 + 20 * 60      # the Friday screen runs at 23:20 South Africa time = 21:20 UTC
 
 
-def run(dataset, fee=0.01, start=None):
+RULES = ("basket", "vote")
+
+
+def run(dataset, fee=0.01, start=None, rule="basket"):
     """Replay the basket rules weekly. Each Friday the signal uses the last bar closed before 21:20 UTC and the
     trade fills at the close of the bar that contains 21:20 UTC (daily: Thursday signal, Friday close; 4h:
     the 16:00 bar's signal, the 20:00 bar's close). fee is per side (Luno: 1%)."""
@@ -49,7 +52,8 @@ def run(dataset, fee=0.01, start=None):
         if start is not None and t < start:
             continue
         fri = t
-        verdict = screen.evaluate({"timeframe": timeframe, "main": bars}, as_of=t - step)["basket"]["verdict"]
+        report = screen.evaluate({"timeframe": timeframe, "main": bars}, as_of=t - step)
+        verdict = (report["bundle_vote"] if rule == "vote" else report["basket"])["verdict"]
         if prev is not None and pos:
             eq *= close[fri] / close[prev]
         prev = fri
@@ -78,6 +82,7 @@ def run(dataset, fee=0.01, start=None):
         counts[d["verdict"]] = counts.get(d["verdict"], 0) + 1
     return {
         "timeframe": timeframe,
+        "rule": rule,
         "period": [screen._utc(first)[:10], screen._utc(idx[-1][0])[:10]],
         "decisions": len(log),
         "signals": counts,
@@ -101,6 +106,8 @@ def main(argv=None):
     ap.add_argument("--timeframe", choices=sorted(screen.TIMEFRAMES), default=screen.DEFAULT_TIMEFRAME,
                     help="Bar size when fetching (default 4h); a saved dataset keeps its own")
     ap.add_argument("--start", help="Only count decisions from this date, YYYY-MM-DD (UTC)")
+    ap.add_argument("--rule", choices=RULES, default="basket",
+                    help="basket: the live basket rule (default); vote: the per-asset bundle vote")
     args = ap.parse_args(argv)
     try:
         if args.input_json:
@@ -116,7 +123,7 @@ def main(argv=None):
     start = None
     if args.start:
         start = int(dt.datetime.strptime(args.start, "%Y-%m-%d").replace(tzinfo=dt.timezone.utc).timestamp())
-    res = run(ds, args.fee, start)
+    res = run(ds, args.fee, start, args.rule)
     res.pop("log")
     print(json.dumps(res, indent=2))
     return 0

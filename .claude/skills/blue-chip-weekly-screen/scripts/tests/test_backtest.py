@@ -47,3 +47,11 @@ def test_4h_backtest_decides_once_a_week_on_the_friday_2000_bar():
 def test_default_fee_is_lunos_one_percent():
     import inspect
     assert inspect.signature(backtest.run).parameters["fee"].default == 0.01
+
+
+def test_vote_rule_can_be_backtested_with_the_same_timing():
+    ds = dataset(lambda i, k: 100 * (1 + 0.003 * i) * (1 + 0.02 * ((i + k) % 7 - 3) / 3))
+    basket = backtest.run(ds, fee=0.0)
+    vote = backtest.run(ds, fee=0.0, rule="vote")
+    assert vote["rule"] == "vote" and basket["rule"] == "basket"
+    assert [d["executed"] for d in vote["log"]] == [d["executed"] for d in basket["log"]]
