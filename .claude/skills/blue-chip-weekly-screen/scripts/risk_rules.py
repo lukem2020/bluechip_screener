@@ -36,8 +36,8 @@ def load_position(path):
 
 def drawdown_since_entry(dataset, entry_date):
     """Basket % change from its highest close since entry_date to the latest close, or None."""
-    daily = {p: r for p, r in dataset.get("daily", {}).items() if p in screen.WEIGHTS}
-    idx = screen.build_basket(daily, screen.WEIGHTS)
+    daily = {p: r for p, r in screen.main_bars(dataset).items() if p in screen.WEIGHTS}
+    idx = screen.build_basket(daily, screen.WEIGHTS, screen.TIMEFRAMES[screen.dataset_timeframe(dataset)])
     start = int(dt.datetime.fromisoformat(entry_date).replace(tzinfo=dt.timezone.utc).timestamp())
     if not idx or start < idx[0][0]:
         return None          # entry predates the data: the true peak since entry is unknown

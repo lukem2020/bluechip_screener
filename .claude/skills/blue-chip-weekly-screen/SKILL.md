@@ -18,7 +18,7 @@ Purpose: tell the user whether to buy, wait, or sell the Blue Chip+ bundle as ON
 - Tactical extra outside the bundle: ANTX.
 - Luno rebalances the bundle automatically on the last business day of each quarter. Avoid acting right at that date.
 - xStocks window: Sunday 02:00 to Saturday 02:00 SA time. The bundle can only be bought or sold inside this window, so the user can only ACT on a verdict before Saturday 02:00 SA time. Next chance after that is Sunday 02:00. Therefore run this screen on FRIDAY (ideally Friday evening SA time, leaving at least an hour before 02:00 Saturday to place the order). US stock markets close at 23:00 SA time in winter (22:00 in US summer time), so a run before then uses a partial Friday bar for the stocks. Say which bar is final. On US market holidays (for example Dec 25) the last real stock close is the day before. If the user runs it after Saturday 02:00, say the verdict cannot be acted on until Sunday 02:00 and that prices may gap.
-- Timeframes: DAILY decides the basket verdict. 4h is only for timing the entry level. Do not use 4h for the basket (fees on 9 assets make churn costly).
+- Timeframe: **4h bars for everything** (the basket verdict, every asset, breadth, timing and ANTX), standardised on 2026-12-22. On 4h an EMA20 spans about 3 days and an EMA50 about 8 days, so verdicts react faster than on daily bars. The decision is still made once a week, on Friday; do not act on intra-week 4h changes (the 2% round trip on 9 assets makes churn costly). Daily stays available with `--timeframe 1d` for comparison.
 
 ## Data source: Kraken public API (free, no key)
 - Verified 2026-12-21. Stocks and ANTX need the tokenized asset class parameter; crypto must not have it.
@@ -27,16 +27,16 @@ Purpose: tell the user whether to buy, wait, or sell the Blue Chip+ bundle as ON
   - Crypto: XXBTZUSD (BTC), XETHZUSD (ETH)
   - ANTX: ANTxUSD
   - Ignore the SPV pairs (for example NVDASPVUSD, ANTSPVUSD); use the x pairs.
-- Daily bars:
-  - Stocks and ANTX: GET https://api.kraken.com/0/public/OHLC?pair=<PAIR>&interval=1440&asset_class=tokenized_asset
-  - Crypto: GET https://api.kraken.com/0/public/OHLC?pair=<PAIR>&interval=1440
-- 4h bars: same URLs with interval=240.
+- 4h bars (the default):
+  - Stocks and ANTX: GET https://api.kraken.com/0/public/OHLC?pair=<PAIR>&interval=240&asset_class=tokenized_asset
+  - Crypto: GET https://api.kraken.com/0/public/OHLC?pair=<PAIR>&interval=240
+- Daily bars (comparison only): same URLs with interval=1440. Kraken serves about 720 bars, so 4h history is about 120 days.
 - Each row is [time, open, high, low, close, vwap, volume, count]. Time is the bar open in unix seconds, UTC.
 - Live quotes (optional, for the current price): GET https://api.kraken.com/0/public/Ticker?pair=<PAIRS> with the same asset_class rule. Comma-separate pairs of the same class.
 - If a pair name stops working, list pairs with GET https://api.kraken.com/0/public/AssetPairs?aclass_base=tokenized_asset (note the different parameter name).
 - Fetch with Bash python3 -I using urllib with a 20 second timeout. Drop the last (still forming) bar. Compute every indicator in code.
-- Tokenised stocks trade on Kraken outside US hours, so a daily bar can include weekend or overnight trading. Treat it as Kraken's price, not the US close, and say so.
-- SPCX and ANTX have short history (SPCX about 190 daily bars, ANTX about 33 daily bars since 2026-11-19). Exclude them from any lookback longer than their available bars and say so.
+- Tokenised stocks trade on Kraken outside US hours, so a bar can include weekend or overnight trading, and many weekend 4h stock bars barely move. Treat it as Kraken's price, not the US close, and say so.
+- Every pair has well over the 60 4h bars the engine needs. On daily bars SPCX (about 190) and ANTX (about 33, since 2026-11-19) are short; say so if daily is used.
 - If api.kraken.com is blocked by the network policy, say so plainly and stop. Do not try other hosts to work around it.
 - Backup for BTC and ETH only, if Kraken fails for crypto: the Crypto.com MCP tools (mcp__Crypto_com__get_candlestick, symbols BTC_USDT, ETH_USDT). Prices differ slightly from Kraken, so flag it and lower the confidence.
 - Never invent data. If some assets are missing, report which ones, renormalise weights, and lower the confidence.
@@ -104,7 +104,7 @@ Work in `.run/` (git-ignored) at the repository root:
 `state/position.json` says whether the user holds the bundle (`{"invested": true, "entry_date": "YYYY-MM-DD"}`).
 The user updates it after each real trade. If it looks out of date, say so.
 
-## Decision rules (basket, daily)
+## Decision rules (basket, 4h)
 BUY needs all of:
 - Basket close above EMA50 and EMA20 above EMA50
 - Pullback: basket within about 1 ATR of EMA20, RSI roughly 40 to 55

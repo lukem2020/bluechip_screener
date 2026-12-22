@@ -15,6 +15,8 @@ Hard constraints that shape every choice below:
 - Trades happen only inside the xStocks window (Sunday 02:00 to Saturday 02:00 SA time); the run is Friday 23:20 SA.
 - It runs as the existing scheduled task on the **Claude Pro plan**: no extra API keys or bills, and modest usage per run.
 - Prices come from Kraken through the tested `screen.py`; agents never supply prices from memory.
+- Timeframe (changed 2026-12-22): **4h bars for the basket, every asset and ANTX**; daily is available with
+  `--timeframe 1d` for comparison. Decisions are still weekly, on Friday.
 - Advice only. Nothing places trades.
 
 ## 2. What the evidence says (why the design is cautious)

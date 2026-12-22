@@ -60,39 +60,39 @@ def test_healthy_responses_pass(monkeypatch):
 
 
 def test_renamed_pair_error_fails(monkeypatch):
-    install(monkeypatch, ohlc={("NVDAxUSD", 1440): {"error": ["EQuery:Unknown asset pair"], "result": {}}})
+    install(monkeypatch, ohlc={("NVDAxUSD", 240): {"error": ["EQuery:Unknown asset pair"], "result": {}}})
     fails = canary.run(now=NOW, pause=0)
     assert any("NVDAxUSD" in f and "Unknown asset pair" in f for f in fails)
 
 
 def test_changed_row_shape_fails(monkeypatch):
-    rows = [r[:7] for r in fresh_daily()]                 # a field was dropped
-    install(monkeypatch, ohlc={("XXBTZUSD", 1440): {"error": [], "result": {"XXBTZUSD": rows, "last": 0}}})
+    rows = [r[:7] for r in fresh_4h()]                 # a field was dropped
+    install(monkeypatch, ohlc={("XXBTZUSD", 240): {"error": [], "result": {"XXBTZUSD": rows, "last": 0}}})
     assert any("XXBTZUSD" in f and "8 fields" in f for f in canary.run(now=NOW, pause=0))
 
 
 def test_non_numeric_price_fails(monkeypatch):
-    rows = fresh_daily()
+    rows = fresh_4h()
     rows[-3][4] = "n/a"
-    install(monkeypatch, ohlc={("AAPLxUSD", 1440): {"error": [], "result": {"AAPLxUSD": rows, "last": 0}}})
+    install(monkeypatch, ohlc={("AAPLxUSD", 240): {"error": [], "result": {"AAPLxUSD": rows, "last": 0}}})
     assert any("AAPLxUSD" in f for f in canary.run(now=NOW, pause=0))
 
 
 def test_impossible_bar_fails(monkeypatch):
-    rows = fresh_daily()
+    rows = fresh_4h()
     rows[-3][2] = "50.0"                                   # high below low
-    install(monkeypatch, ohlc={("METAxUSD", 1440): {"error": [], "result": {"METAxUSD": rows, "last": 0}}})
+    install(monkeypatch, ohlc={("METAxUSD", 240): {"error": [], "result": {"METAxUSD": rows, "last": 0}}})
     assert any("METAxUSD" in f for f in canary.run(now=NOW, pause=0))
 
 
 def test_stale_data_fails(monkeypatch):
-    old = raw_rows(200, DAY, (NOW // DAY) * DAY - 5 * DAY)
-    install(monkeypatch, ohlc={("XETHZUSD", 1440): {"error": [], "result": {"XETHZUSD": old, "last": 0}}})
+    old = raw_rows(200, H4, (NOW // H4) * H4 - 2 * DAY)
+    install(monkeypatch, ohlc={("XETHZUSD", 240): {"error": [], "result": {"XETHZUSD": old, "last": 0}}})
     assert any("XETHZUSD" in f and "stale" in f for f in canary.run(now=NOW, pause=0))
 
 
 def test_too_little_history_fails(monkeypatch):
-    install(monkeypatch, ohlc={("SPCXxUSD", 1440): {"error": [], "result": {"SPCXxUSD": fresh_daily(20), "last": 0}}})
+    install(monkeypatch, ohlc={("SPCXxUSD", 240): {"error": [], "result": {"SPCXxUSD": fresh_4h(20), "last": 0}}})
     assert any("SPCXxUSD" in f and "bars" in f for f in canary.run(now=NOW, pause=0))
 
 
@@ -107,7 +107,25 @@ def test_offline_or_unlisted_pair_fails(monkeypatch):
 
 
 def test_main_exit_code(monkeypatch):
-    install(monkeypatch, ohlc={("NVDAxUSD", 1440): {"error": ["EQuery:Unknown asset pair"], "result": {}}})
+    install(monkeypatch, ohlc={("NVDAxUSD", 240): {"error": ["EQuery:Unknown asset pair"], "result": {}}})
     monkeypatch.setattr(canary.time, "time", lambda: NOW)
     monkeypatch.setattr(canary.time, "sleep", lambda s: None)
     assert canary.main([]) == 1
+
+
+def test_canary_checks_every_pair_on_4h_only(monkeypatch):
+    seen = []
+    tok, crypto = listing()
+
+    def fake(url, timeout):
+        seen.append(url)
+        if "AssetPairs" in url:
+            res = tok if "aclass_base=tokenized_asset" in url else crypto
+            return FakeResp(json.dumps({"error": [], "result": res}).encode())
+        pair = url.split("pair=")[1].split("&")[0]
+        return FakeResp(json.dumps({"error": [], "result": {pair: fresh_4h(), "last": 0}}).encode())
+
+    monkeypatch.setattr(canary.urllib.request, "urlopen", fake)
+    assert canary.run(now=NOW, pause=0) == []
+    ohlc = [u for u in seen if "OHLC" in u]
+    assert len(ohlc) == 10 and all("interval=240" in u for u in ohlc)
